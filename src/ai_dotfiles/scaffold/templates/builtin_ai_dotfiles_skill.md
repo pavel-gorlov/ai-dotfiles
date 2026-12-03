@@ -267,8 +267,11 @@ Run project `ai-dotfiles install` to refresh an owned v1 bridge. Foreign or
 modified project extensions follow Pi's native loading independently.
 [Pi project trust](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/docs/security.md#understand-project-trust)
 
-For MCP, a trusted project's full entry with the same name replaces the
-profile entry. An override-only entry inherits the profile server and can
+Global stdio servers use their catalog domain as the default working
+directory. A relative `cwd` resolves inside that domain, and an explicit
+absolute `cwd` selects that directory. A trusted project's full MCP entry
+with the same name replaces the profile entry. An override-only entry
+inherits the profile server and can
 change settings such as `enabled`. If different names normalize to the same
 namespace, Pi keeps the global entry and reports the conflict. With MCP
 enabled, run `pi mcp list --json` to check the expected server's `scope`,

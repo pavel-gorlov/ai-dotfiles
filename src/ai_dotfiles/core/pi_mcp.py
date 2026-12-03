@@ -1,4 +1,4 @@
-"""Compile and reconcile native Pi project MCP entries."""
+"""Compile and reconcile native Pi MCP entries."""
 
 from __future__ import annotations
 
@@ -284,7 +284,25 @@ class _Source:
                     )
         return compiled
 
-    def compile(self, raw: dict[str, object]) -> dict[str, object]:
+    def global_stdio_cwd(self, value: str) -> str:
+        """Bind global stdio to the catalog, independently of the session cwd."""
+        try:
+            base = self.path.parent.resolve()
+            directory = Path(value)
+            if directory.parts and directory.parts[0] == "~":
+                directory = directory.expanduser()
+            if directory.is_absolute():
+                return str(directory.resolve())
+            if directory.anchor:
+                raise ValueError("drive-relative directories are unsupported")
+            directory = (base / directory).resolve()
+            if not directory.is_relative_to(base):
+                raise ValueError("relative directory escapes the catalog domain")
+            return str(directory)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise self.error("cwd", str(exc)) from exc
+
+    def compile(self, raw: dict[str, object], *, user_scope: bool) -> dict[str, object]:
         transport = raw.get("type")
         if "type" not in raw:
             transport = "http" if "url" in raw else "stdio"
@@ -319,8 +337,10 @@ class _Source:
                     raise self.error("args", "expected an array of strings")
                 for index, arg in enumerate(args):
                     self.string(f"args[{index}]", arg)
-            if "cwd" in raw:
-                self.string("cwd", raw["cwd"])
+            if "cwd" in raw or user_scope:
+                cwd = self.string("cwd", raw.get("cwd", "."))
+                if user_scope:
+                    compiled["cwd"] = self.global_stdio_cwd(cwd)
             if "env" in raw:
                 compiled["env"] = self.string_map("env", raw["env"])
         else:
@@ -333,7 +353,11 @@ class _Source:
 
 
 def collect_pi_mcp(
-    packages: list[str], catalog: Path, read_source: Callable[[Path], bytes]
+    packages: list[str],
+    catalog: Path,
+    read_source: Callable[[Path], bytes],
+    *,
+    user_scope: bool = False,
 ) -> PiMcpPlan | None:
     """Translate selected raw fragments and record a publication-time fingerprint."""
     fragments = collect_mcp_fragments(packages, catalog, follow_symlinks=False)
@@ -362,7 +386,7 @@ def collect_pi_mcp(
                     "(Pi namespace)",
                 )
             namespaces[namespace] = source
-            config = source.compile(raw)
+            config = source.compile(raw, user_scope=user_scope)
             servers[name] = _Server(
                 config,
                 PiMcpEntryOwnership(

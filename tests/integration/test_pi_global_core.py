@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from ai_dotfiles.core import pi_install
-from ai_dotfiles.core.errors import ConfigError, LinkError
+from ai_dotfiles.core.errors import ConfigError, LinkError, SourceError
 from ai_dotfiles.core.paths import pi_agent_dir
 from ai_dotfiles.core.pi_install import (
     PiGlobalManifestUpdate,
@@ -716,6 +716,30 @@ def test_native_global_skill_discovery_and_project_precedence(
     )
 
 
+def test_global_stdio_resolves_relative_cwd_inside_catalog_domain(
+    scope: tuple[Path, Path, Path],
+) -> None:
+    home, catalog, manifest = scope
+    config = fragment(
+        catalog, "mcp", {"fixture": {"command": "fixture-mcp", "cwd": "workspace"}}
+    )
+    cwd = config.parent / "workspace"
+    cwd.mkdir()
+    apply_pi_global(_enable(["@mcp"], catalog))
+    native = home / ".pi" / "agent" / MCP
+    old_mcp = native.read_bytes()
+    before_manifest = manifest.read_bytes()
+    assert json.loads(old_mcp)["mcpServers"]["fixture"]["cwd"] == str(cwd.resolve())
+
+    fragment(catalog, "mcp", {"fixture": {"command": "fixture-mcp", "cwd": ".."}})
+    with pytest.raises(
+        SourceError, match="relative directory escapes the catalog domain"
+    ):
+        plan_pi_global(["@mcp"], catalog, ["pi"])
+    assert native.read_bytes() == old_mcp
+    assert manifest.read_bytes() == before_manifest
+
+
 @pytest.mark.parametrize("override", [False, True])
 def test_native_global_mcp_connection_and_project_precedence(
     scope: tuple[Path, Path, Path],
@@ -727,7 +751,9 @@ def test_native_global_mcp_connection_and_project_precedence(
     if override:
         monkeypatch.setenv("PI_CODING_AGENT_DIR", str(home / "profile with spaces"))
     pi, profile, env = _native_pi(home, override=override)
-    stdio = tmp_path / "stdio fixture.py"
+    domain = catalog / "mcp"
+    domain.mkdir(parents=True, exist_ok=True)
+    stdio = domain / "stdio fixture.py"
     stdio.write_text(
         "from __future__ import annotations\n\n"
         + inspect.getsource(_mcp_result)
@@ -736,7 +762,7 @@ def test_native_global_mcp_connection_and_project_precedence(
     )
     server: dict[str, object] = {
         "command": sys.executable,
-        "args": [str(stdio)],
+        "args": [stdio.name],
         "env": {"PI_MCP_FIXTURE_VALUE": "global"},
     }
     fragment(catalog, "mcp", {"fixture-name": server})
@@ -747,6 +773,9 @@ def test_native_global_mcp_connection_and_project_precedence(
     )
     apply_pi_global(_enable(["@mcp"], catalog))
     native_config = (profile / MCP).read_bytes()
+    assert json.loads(native_config)["mcpServers"]["fixture-name"]["cwd"] == str(
+        domain.resolve()
+    )
 
     def listed(
         cwd: Path,

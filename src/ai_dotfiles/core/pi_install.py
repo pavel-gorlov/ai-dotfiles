@@ -732,7 +732,9 @@ def _plan_hooks(
     return wanted
 
 
-def _collect_mcp(packages: Sequence[str], catalog: Path) -> PiMcpPlan | None:
+def _collect_mcp(
+    packages: Sequence[str], catalog: Path, *, scope: PiScope
+) -> PiMcpPlan | None:
     def read_source(path: Path) -> bytes:
         _source_dir(catalog, path.parent)
         current = _snapshot(path, read_file=True)
@@ -740,7 +742,9 @@ def _collect_mcp(packages: Sequence[str], catalog: Path) -> PiMcpPlan | None:
             raise SourceError(f"Pi requires a regular MCP source file at {path}")
         return current.content
 
-    return collect_pi_mcp(list(packages), catalog, read_source)
+    return collect_pi_mcp(
+        list(packages), catalog, read_source, user_scope=scope == "user"
+    )
 
 
 def _plan_mcp(
@@ -840,7 +844,7 @@ def _plan_pi_resources(
     elements = parse_elements(list(packages)) if enabled else []
     skills, names, skipped = _collect_skills(elements, catalog, layout.skills)
     hooks = _collect_hooks(storage_root, elements, scope=layout.scope)
-    mcp = _collect_mcp(packages, catalog) if enabled else None
+    mcp = _collect_mcp(packages, catalog, scope=layout.scope) if enabled else None
     changes: list[PiFileChange] = []
     leaves = {layout.ownership: registry}
     drift: list[str] = []
@@ -1687,7 +1691,7 @@ def _revalidate_pi_sources(plan: PiPlan) -> None:
         != plan.hooks
     ):
         raise ConfigError("Pi hook sources changed after preflight")
-    if _collect_mcp(plan.packages, plan.catalog) != plan.mcp:
+    if _collect_mcp(plan.packages, plan.catalog, scope=plan.layout.scope) != plan.mcp:
         raise ConfigError("Pi MCP sources changed after preflight")
 
 
