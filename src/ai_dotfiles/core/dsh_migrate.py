@@ -44,7 +44,11 @@ from ai_dotfiles.core.codex_targets import (
     iter_codex_pairs,
     iter_codex_rule_plans,
 )
-from ai_dotfiles.core.dependencies import resolve_transitive, topological_sort
+from ai_dotfiles.core.dependencies import (
+    read_depends,
+    resolve_transitive,
+    topological_sort,
+)
 from ai_dotfiles.core.dsh_admission import (
     refused_diagnostics,
     require_admission,
@@ -1413,6 +1417,25 @@ class DomainCatalogMutation:
     pi_reports: tuple[PiReport, ...] = ()
 
 
+def _domain_is_reachable(catalog: Path, packages: list[str], specifier: str) -> bool:
+    """Find an affected domain before validating that scope's full selection."""
+    pending = parse_elements(packages)
+    seen: set[str] = set()
+    while pending:
+        element = pending.pop()
+        if element.raw == specifier:
+            return True
+        if element.raw in seen:
+            continue
+        seen.add(element.raw)
+        try:
+            pending.extend(read_depends(catalog, element))
+        except AiDotfilesError:
+            # Invalid dependency metadata is reported when this scope is planned.
+            continue
+    return False
+
+
 def _domain_catalog_scopes(name: str, catalog: Path) -> tuple[DomainCatalogScope, ...]:
     root = paths.find_project_root()
     candidates: list[tuple[str, Path, Path | None, Path]] = [
@@ -1441,14 +1464,18 @@ def _domain_catalog_scopes(name: str, catalog: Path) -> tuple[DomainCatalogScope
             continue
         pi_manifest = None
         pi_packages: tuple[str, ...] | None = None
-        if project_root is None and pi_global_applicable(targets):
+        explicit = specifier in packages
+        affects_global_pi = project_root is None and (
+            explicit
+            or ("pi" in targets and _domain_is_reachable(catalog, packages, specifier))
+        )
+        if affects_global_pi and pi_global_applicable(targets):
             pi_manifest = read_pi_global_manifest()
             packages, targets = list(pi_manifest.packages), list(pi_manifest.targets)
-            if "pi" in targets:
+            if "pi" in targets and _domain_is_reachable(catalog, packages, specifier):
                 effective = resolve_transitive(catalog, parse_elements(packages))
-                if specifier in (element.raw for element in effective):
-                    pi_packages = tuple(element.raw for element in effective)
-            elif specifier in packages:
+                pi_packages = tuple(element.raw for element in effective)
+            elif "pi" not in targets and specifier in packages:
                 pi_packages = ()
         elif project_root is not None and "pi" in targets:
             pi_packages = tuple(packages)
