@@ -28,6 +28,9 @@ from ai_dotfiles.core.elements import (
 from ai_dotfiles.core.errors import AiDotfilesError, ConfigError, LinkError, SourceError
 from ai_dotfiles.core.gitignore import anchored_path_pattern
 from ai_dotfiles.core.paths import (
+    claude_global_dir,
+    codex_home,
+    dsh_home,
     find_project_root,
     global_manifest_path,
     pi_agent_dir,
@@ -984,6 +987,18 @@ def _assert_user_profile_distinct(profile: Path, canonical: Path) -> None:
         (current_project / _PI).resolve(), canonical
     ):
         raise ConfigError(f"Pi user profile aliases a project directory: {canonical}")
+
+    skills = (canonical / _USER_LAYOUT.skills).resolve()
+    peer_homes = {
+        "Claude": claude_global_dir(),
+        "Codex": codex_home(),
+        "DSH": dsh_home(),
+    }
+    for target, home in peer_homes.items():
+        if _same_directory(skills, (home / "skills").resolve()):
+            raise ConfigError(
+                f"Pi user skills directory aliases {target} skills: {skills}"
+            )
 
 
 def _is_user_registry(path: Path) -> bool:

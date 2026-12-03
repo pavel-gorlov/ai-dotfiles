@@ -58,6 +58,39 @@ def scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, 
     return home, catalog, storage / "global.json"
 
 
+@pytest.mark.parametrize("peer", ["Claude", "Codex", "DSH"])
+@pytest.mark.parametrize("alias", ["profile", "skills", "late"])
+def test_global_profile_rejects_shared_target_skills(
+    scope: tuple[Path, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    peer: str,
+    alias: str,
+) -> None:
+    home, catalog, manifest = scope
+    peer_home = home / f".{peer.lower()}"
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    monkeypatch.setenv("DSH_HOME", str(home / ".dsh"))
+    peer_skills = peer_home / "skills"
+    peer_skills.mkdir(parents=True)
+    profile = pi_agent_dir()
+    if alias == "profile":
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", str(peer_home))
+    elif alias == "skills":
+        profile.mkdir(parents=True)
+        (profile / "skills").symlink_to(peer_skills, target_is_directory=True)
+    if alias == "late":
+        plan = _enable(PACKAGES, catalog)
+        profile.mkdir(parents=True)
+        (profile / "skills").symlink_to(peer_skills, target_is_directory=True)
+        with pytest.raises(LinkError, match=f"aliases {peer} skills"):
+            apply_pi_global(plan)
+    else:
+        with pytest.raises(ConfigError, match=f"aliases {peer} skills"):
+            _enable(PACKAGES, catalog)
+    assert not list(peer_skills.iterdir())
+    assert not manifest.exists()
+
+
 def _enable(packages: list[str], catalog: Path) -> pi_install.PiPlan:
     current = read_pi_global_manifest()
     targets = [*current.targets, "pi"]
