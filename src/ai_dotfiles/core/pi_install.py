@@ -1043,6 +1043,28 @@ def _has_profile_registry(root: Path) -> bool:
         return False
 
 
+def pi_global_applicable(targets: Sequence[str]) -> bool:
+    """Keep inactive Pi profiles out of unrelated legacy global operations."""
+    if Target.PI.value in targets:
+        return True
+    try:
+        root = pi_agent_dir().resolve(strict=True)
+        stamp = _lstat(root)
+        if stamp is None or not stat.S_ISDIR(stamp.mode):
+            return False
+        registry = _snapshot(root / _USER_LAYOUT.ownership, read_file=True)
+        if registry.stamp is None:
+            return False
+        try:
+            _load_ownership(registry, _PROJECT_LAYOUT)
+        except ConfigError:
+            # Invalid user registries still need the planner's custody checks.
+            return True
+    except (ConfigError, OSError, ValueError, RuntimeError):
+        return False
+    return False
+
+
 def _plan_pi_global(
     packages: Sequence[str],
     catalog: Path,

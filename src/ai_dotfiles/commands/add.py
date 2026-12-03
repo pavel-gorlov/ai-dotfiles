@@ -23,6 +23,10 @@ from ai_dotfiles.commands._codex_config_writer import (
     write_codex_rules,
 )
 from ai_dotfiles.commands.install import (
+    _plan_effective_global_pi,
+    _preflight_codex_config,
+    _preflight_global_claude,
+    _read_global_targets,
     _report_codex_skips,
     _report_dsh_result,
     _report_pi_result,
@@ -75,7 +79,11 @@ from ai_dotfiles.core.paths import (
     project_claude_dir,
     project_manifest_path,
 )
-from ai_dotfiles.core.pi_install import apply_pi_project, plan_pi_project
+from ai_dotfiles.core.pi_install import (
+    apply_pi_global,
+    apply_pi_project,
+    plan_pi_project,
+)
 from ai_dotfiles.core.settings_merge import (
     assemble_settings,
     collect_domain_fragments,
@@ -268,7 +276,11 @@ def add(
         # ADR ai-1-3's project-only restriction). Copy mode stays a
         # project concern — the global `.claude/` sits next to the
         # catalog, so symlinks always resolve there.
-        targets = manifest.get_targets(manifest_path)
+        targets, snapshot = (
+            _read_global_targets(manifest_path)
+            if is_global
+            else (manifest.get_targets(manifest_path), None)
+        )
         link_mode = "symlink" if is_global else manifest.get_link_mode(manifest_path)
         codex_layout = (
             (
@@ -288,7 +300,11 @@ def add(
 
         raw_items = [element.raw for element in expanded]
         manifest_name = manifest_path.name
-        existing_packages = manifest.get_packages(manifest_path)
+        existing_packages = (
+            list(snapshot.packages)
+            if snapshot is not None
+            else manifest.get_packages(manifest_path)
+        )
         if all(raw in existing_packages for raw in raw_items):
             ui.info(f"All packages already installed in {manifest_name}")
             return
@@ -297,13 +313,17 @@ def add(
         )
         updated_packages = [*existing_packages, *new_items]
         all_packages = list(dict.fromkeys(updated_packages))
-        pi_plan = plan_pi_project(
+        global_pi_plan = _plan_effective_global_pi(
+            snapshot, updated_packages, catalog, update_packages=True
+        )
+        project_pi_plan = plan_pi_project(
             project_root,
             updated_packages,
             catalog,
             targets,
             original_packages=existing_packages,
         )
+        pi_plan = global_pi_plan or project_pi_plan
         defer_manifest = pi_plan is not None and not pi_plan.has_legacy_target
         codex_admission = (
             preflight_codex_pairs(
@@ -319,6 +339,16 @@ def add(
             targets,
             mode="copy" if link_mode == "copy" else "link",
             strict=strict,
+        )
+        if global_pi_plan is not None and "claude" in targets:
+            _preflight_global_claude(all_packages, claude_dir, catalog)
+        if global_pi_plan is not None and codex_layout is not None:
+            _preflight_codex_config(all_packages, codex_layout, catalog)
+
+        pi_report = (
+            apply_pi_global(global_pi_plan)
+            if global_pi_plan is not None and defer_manifest
+            else None
         )
         added = (
             new_items
@@ -384,10 +414,14 @@ def add(
             write_codex_hooks(all_packages, codex_layout.codex_dir, catalog)
             write_codex_rules(all_packages, codex_layout.codex_dir, catalog)
 
-        if pi_plan is not None:
+        if global_pi_plan is not None:
+            if pi_report is None:
+                pi_report = apply_pi_global(global_pi_plan, manifest_mode="legacy")
+            _report_pi_result(pi_report)
+        elif project_pi_plan is not None:
             _report_pi_result(
                 apply_pi_project(
-                    pi_plan,
+                    project_pi_plan,
                     manifest_change=updated_packages if defer_manifest else None,
                 )
             )

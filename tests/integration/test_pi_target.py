@@ -23,6 +23,7 @@ def pi_project(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[Path, Path]:
     monkeypatch.chdir(tmp_project)
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
     return tmp_project, tmp_storage / "catalog"
 
 
@@ -153,18 +154,29 @@ def test_pi_add_install_remove_manage_complete_bundles_and_dependencies(
     invoke("reconcile", "--check", "--strict")
 
 
-def test_pi_global_manifest_does_not_enable_native_global_writes(
+def test_pi_global_commands_keep_the_project_installation_independent(
     pi_project: tuple[Path, Path], tmp_claude_home: Path
 ) -> None:
-    _, catalog = pi_project
+    project, catalog = pi_project
     make_skill(catalog / "skills" / "fixture")
+    make_skill(catalog / "skills" / "only-project")
+    project_manifest = write_project(project, ["pi"], ["skill:only-project"])
+    invoke("install")
+    project_selection = project_manifest.read_bytes()
+    gitignore = (project / ".gitignore").read_bytes()
     (catalog.parent / "global.json").write_text('{"targets":["pi"],"packages":[]}')
+    profile = tmp_claude_home / ".pi" / "agent"
     invoke("add", "-g", "skill:fixture")
+    assert (profile / "skills" / "fixture").is_symlink()
     invoke("install", "-g")
     invoke("status", "-g")
     invoke("reconcile", "-g", "--check")
     invoke("remove", "-g", "skill:fixture")
-    assert not (tmp_claude_home / ".pi").exists()
+    assert not (profile / "skills" / "fixture").is_symlink()
+    assert (project / SKILLS / "only-project").is_symlink()
+    assert not (project / SKILLS / "fixture").is_symlink()
+    assert project_manifest.read_bytes() == project_selection
+    assert (project / ".gitignore").read_bytes() == gitignore
 
 
 @pytest.mark.parametrize("same_destination", [True, False], ids=["destination", "name"])

@@ -8,7 +8,14 @@ from pathlib import Path
 import click
 
 from ai_dotfiles import ui
-from ai_dotfiles.commands.install import _report_dsh_result, _report_pi_result
+from ai_dotfiles.commands.install import (
+    _plan_effective_global_pi,
+    _preflight_codex_config,
+    _preflight_global_claude,
+    _read_global_targets,
+    _report_dsh_result,
+    _report_pi_result,
+)
 from ai_dotfiles.core import (
     claude_copy,
     codex_config,
@@ -18,6 +25,7 @@ from ai_dotfiles.core import (
     manifest,
     symlinks,
 )
+from ai_dotfiles.core.catalog_admission import preflight_codex_pairs
 from ai_dotfiles.core.codex_layout import CodexLayout, global_layout, project_layout
 from ai_dotfiles.core.codex_targets import iter_codex_pairs
 from ai_dotfiles.core.completions import (
@@ -53,7 +61,11 @@ from ai_dotfiles.core.paths import (
     project_claude_dir,
     project_manifest_path,
 )
-from ai_dotfiles.core.pi_install import apply_pi_project, plan_pi_project
+from ai_dotfiles.core.pi_install import (
+    apply_pi_global,
+    apply_pi_project,
+    plan_pi_project,
+)
 from ai_dotfiles.core.runtime import tear_down_domain_runtime
 from ai_dotfiles.core.settings_merge import (
     assemble_settings,
@@ -74,7 +86,7 @@ from ai_dotfiles.core.settings_ownership import (
 
 
 def _check_reverse_deps(
-    manifest_path: Path,
+    raw_packages: list[str],
     catalog: Path,
     targets: list[Element],
 ) -> None:
@@ -84,7 +96,6 @@ def _check_reverse_deps(
     other targets in the same call (removing the dependent and the dep
     together is fine).
     """
-    raw_packages = manifest.get_packages(manifest_path)
     if not raw_packages:
         return
     target_set = {el.raw for el in targets}
@@ -363,7 +374,11 @@ def remove(
         # target superseded ADR ai-1-3's project-only restriction); the
         # global scope is always symlink-mode (its `.claude/` sits next
         # to the catalog).
-        targets = manifest.get_targets(manifest_path)
+        targets, snapshot = (
+            _read_global_targets(manifest_path)
+            if is_global
+            else (manifest.get_targets(manifest_path), None)
+        )
         link_mode = "symlink" if is_global else manifest.get_link_mode(manifest_path)
         codex_layout = (
             (
@@ -375,11 +390,15 @@ def remove(
             else None
         )
 
-        if not force:
-            _check_reverse_deps(manifest_path, catalog, elements)
-
         raw_items = [element.raw for element in elements]
-        existing_packages = manifest.get_packages(manifest_path)
+        existing_packages = (
+            list(snapshot.packages)
+            if snapshot is not None
+            else manifest.get_packages(manifest_path)
+        )
+        if not force:
+            _check_reverse_deps(existing_packages, catalog, elements)
+
         all_packages = existing_packages.copy()
         removed: list[str] = []
         for item in raw_items:
@@ -392,20 +411,37 @@ def remove(
             ui.warn(f"None of these packages were installed in {manifest_name}")
             return
 
-        pi_plan = plan_pi_project(
+        global_pi_plan = _plan_effective_global_pi(
+            snapshot,
+            all_packages,
+            catalog,
+            update_packages=True,
+            excluded=set(removed) if force else (),
+        )
+        project_pi_plan = plan_pi_project(
             project_root,
             all_packages,
             catalog,
             targets,
             original_packages=existing_packages,
         )
+        pi_plan = global_pi_plan or project_pi_plan
         defer_manifest = pi_plan is not None and not pi_plan.has_legacy_target
-        if not defer_manifest:
+        if not defer_manifest and global_pi_plan is None:
             removed = manifest.remove_packages(manifest_path, raw_items)
             all_packages = manifest.get_packages(manifest_path)
-        removed_set = set(removed)
 
-        ui.info(f"Removed from {manifest_name}:")
+        if global_pi_plan is not None:
+            if codex_layout is not None:
+                preflight_codex_pairs(
+                    parse_elements(all_packages), codex_layout, catalog
+                )
+                _preflight_codex_config(all_packages, codex_layout, catalog)
+            if "claude" in targets:
+                _preflight_global_claude(all_packages, claude_dir, catalog)
+        else:
+            ui.info(f"Removed from {manifest_name}:")
+
         plan_dsh_catalog_lifecycle(
             project_root,
             all_packages,
@@ -414,6 +450,16 @@ def remove(
             mode="copy" if link_mode == "copy" else "link",
             strict=strict,
         )
+        pi_report = None
+        if global_pi_plan is not None:
+            if defer_manifest:
+                pi_report = apply_pi_global(global_pi_plan)
+            else:
+                removed = manifest.remove_packages(manifest_path, raw_items)
+                all_packages = manifest.get_packages(manifest_path)
+            ui.info(f"Removed from {manifest_name}:")
+
+        removed_set = set(removed)
         for element in elements:
             if element.raw in removed_set:
                 if "claude" in targets:
@@ -456,10 +502,15 @@ def remove(
                         element, codex_layout, catalog, all_packages, targets
                     )
             _rebuild_codex_config(manifest_path, codex_layout.codex_dir, catalog)
-        if pi_plan is not None:
+        if global_pi_plan is not None:
+            if pi_report is None:
+                pi_report = apply_pi_global(global_pi_plan, manifest_mode="legacy")
+            _report_pi_result(pi_report)
+        elif project_pi_plan is not None:
             _report_pi_result(
                 apply_pi_project(
-                    pi_plan, manifest_change=all_packages if defer_manifest else None
+                    project_pi_plan,
+                    manifest_change=all_packages if defer_manifest else None,
                 )
             )
 
