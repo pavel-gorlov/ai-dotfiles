@@ -50,6 +50,7 @@ __all__ = [
     "HooksResult",
     "build_codex_hooks",
     "hooks_path",
+    "preflight_codex_hooks",
     "strip_codex_hooks",
     "translate_hooks",
     "write_codex_hooks",
@@ -299,6 +300,15 @@ def _write_hooks_file(path: Path, hooks: dict[str, list[dict[str, Any]]]) -> Non
         path.write_text(json.dumps({"hooks": hooks}, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:
         raise LinkError(f"Failed to write Codex hooks {path}: {exc}") from exc
+
+
+def preflight_codex_hooks(
+    codex_dir: Path, fragment_paths: list[tuple[str, Path]]
+) -> None:
+    """Validate the inputs consumed by the hook writer without changing them."""
+    build_codex_hooks(fragment_paths)
+    _load_hooks_file(hooks_path(codex_dir))
+    _load_ownership(codex_dir)
 
 
 def write_codex_hooks(

@@ -31,6 +31,7 @@ from ai_dotfiles.core import (
     claude_copy,
     codex_config,
     codex_global,
+    codex_hooks,
     codex_install,
     elements,
     manifest,
@@ -605,11 +606,13 @@ def _preflight_codex_config(
     packages: list[str], layout: CodexLayout, catalog: Path
 ) -> None:
     fragments = settings_merge.collect_domain_fragments(packages, catalog)
+    contributions = [(path.parent.name, path) for path in fragments]
     codex_config.config_state(
         layout.codex_dir,
-        [(path.parent.name, path) for path in fragments],
+        contributions,
         collect_mcp_fragments(packages, catalog),
     )
+    codex_hooks.preflight_codex_hooks(layout.codex_dir, contributions)
 
 
 def _maybe_sync_gitignore(
