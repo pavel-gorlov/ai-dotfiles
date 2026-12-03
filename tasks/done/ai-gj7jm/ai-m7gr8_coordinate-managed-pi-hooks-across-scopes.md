@@ -1,7 +1,7 @@
 ---
 id: ai-m7gr8
 kind: subtask
-status: to_do
+status: done
 created_at: '2026-12-03T20:16:16+00:00'
 parent: ai-gj7jm
 context_files:
@@ -19,6 +19,16 @@ status_history:
   status: backlog
 - at: '2026-12-03T20:26:54+00:00'
   status: to_do
+  session:
+    harness: codex
+    id: 01a23b6c-d083-7b50-9b2b-fa9a64630d64
+- at: '2026-12-03T20:41:58+00:00'
+  status: wip
+  session:
+    harness: codex
+    id: 01a23b6c-d083-7b50-9b2b-fa9a64630d64
+- at: '2026-12-03T20:49:12+00:00'
+  status: done
   session:
     harness: codex
     id: 01a23b6c-d083-7b50-9b2b-fa9a64630d64
@@ -67,6 +77,11 @@ Size driver: Generated hook runtime coordination, lifecycle and pinned native SD
 
 ## Definition of done
 
-- [ ] Preserve the project trust guard and the native v1/current/filtered behavior from approved decision 12.
-- [ ] Run real Pi 1.6.1 SDK fixture event checks for mixed scopes, untrusted projects, filtered, invalid and foreign project bridges.
-- [ ] Preserve existing supported handlers and project installation behavior.
+- [x] Preserve the project trust guard and the native v1/current/filtered behavior from approved decision 12.
+- [x] Run real Pi 1.6.1 SDK fixture event checks for mixed scopes, untrusted projects, filtered, invalid and foreign project bridges.
+- [x] Preserve existing supported handlers and project installation behavior.
+
+## Evidence
+
+- Python 3.12 and pinned Pi 1.6.1: 144 Pi tests passed with zero skips, including 24 hook tests and 14 native hook cases.
+- Verified trusted and untrusted execution, current and v1 overlap, native filtering, and invalid or changed adapters. Ruff, Black, mypy and Git whitespace checks passed.

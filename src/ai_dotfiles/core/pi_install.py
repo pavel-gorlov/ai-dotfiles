@@ -674,6 +674,7 @@ def _collect_hooks(
     return collect_pi_hooks(
         storage_root,
         (element.name for element in elements if element.type is ElementType.DOMAIN),
+        scope=scope,
     )
 
 
