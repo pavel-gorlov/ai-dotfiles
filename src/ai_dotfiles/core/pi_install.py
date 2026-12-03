@@ -1,4 +1,4 @@
-"""Project-scoped Pi resources, ownership, and transactional publication."""
+"""Pi resource ownership and transactional publication."""
 
 from __future__ import annotations
 
@@ -11,11 +11,11 @@ import shutil
 import stat
 import sys
 import tempfile
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import KW_ONLY, asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NamedTuple, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -27,7 +27,12 @@ from ai_dotfiles.core.elements import (
 )
 from ai_dotfiles.core.errors import AiDotfilesError, ConfigError, LinkError, SourceError
 from ai_dotfiles.core.gitignore import anchored_path_pattern
-from ai_dotfiles.core.paths import project_manifest_path
+from ai_dotfiles.core.paths import (
+    find_project_root,
+    global_manifest_path,
+    pi_agent_dir,
+    project_manifest_path,
+)
 from ai_dotfiles.core.pi_hooks import (
     PI_HOOK_GENERATOR_VERSION,
     PiHookPlan,
@@ -53,6 +58,46 @@ _HOOKS = _PI / "extensions" / "ai-dotfiles-hooks.js"
 _OWNERSHIP = _PI / ".ai-dotfiles-ownership.json"
 _LEGACY_TARGETS = {Target.CLAUDE.value, Target.CODEX.value, Target.DSH.value}
 type FileContent = bytes | str | None  # regular file, symlink, or absent
+type PiScope = Literal["project", "user"]
+
+
+@dataclass(frozen=True)
+class _PiLayout:
+    scope: PiScope
+    directory: Path
+    skills: Path
+    hooks: Path
+    mcp: Path
+    ownership: Path
+
+
+_PROJECT_LAYOUT = _PiLayout("project", _PI, _SKILLS, _HOOKS, PI_MCP_PATH, _OWNERSHIP)
+_USER_LAYOUT = _PiLayout(
+    "user",
+    Path("."),
+    _SKILLS.relative_to(_PI),
+    _HOOKS.relative_to(_PI),
+    PI_MCP_PATH.relative_to(_PI),
+    _OWNERSHIP.relative_to(_PI),
+)
+
+
+class PiGlobalManifestSnapshot(NamedTuple):
+    """The manifest preimage and selections derived from that exact read."""
+
+    raw: bytes | None
+    packages: tuple[str, ...]
+    targets: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PiGlobalManifestUpdate:
+    """Bind the requested fields to a raw manifest preimage."""
+
+    expected: bytes | None
+    _: KW_ONLY
+    packages: Sequence[str] | None = None
+    targets: Sequence[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -104,17 +149,32 @@ class _Snapshot:
 class PiFileChange:
     """One bounded path change, with the preflight state needed for rollback."""
 
-    path: Path  # project-relative
+    path: Path  # relative to the project or profile
     before: _Snapshot
     after: FileContent
 
 
 @dataclass(frozen=True)
 class PiReport:
-    resources: tuple[Path, ...]  # project-relative paths
+    resources: tuple[Path, ...]  # relative to the project or profile
     drift: tuple[str, ...]
     skipped: tuple[str, ...]
     changed_paths: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True)
+class _DirectoryPlan:
+    anchor: Path
+    parents: dict[Path, _FileStamp | None]
+
+
+@dataclass(frozen=True)
+class _GlobalPaths:
+    profile: Path  # native spelling, before canonicalization
+    profile_dirs: _DirectoryPlan
+    manifest: Path  # storage spelling, before canonicalization
+    manifest_path: Path
+    manifest_dirs: _DirectoryPlan
 
 
 @dataclass(frozen=True)
@@ -134,6 +194,8 @@ class PiPlan:
     mcp: PiMcpPlan | None
     changes: tuple[PiFileChange, ...]
     report: PiReport
+    layout: _PiLayout
+    global_paths: _GlobalPaths | None = None
 
 
 def _at(path: Path, parent: int | None) -> Path:
@@ -265,9 +327,9 @@ def _bundle_metadata(bundle: Path) -> tuple[str, str]:
         else:
             raise SourceError(f"Unsupported Pi bundle entry type: {bundle / path}")
         # Framed fields distinguish different paths/modes/content unambiguously.
-        for field in (os.fsencode(path.as_posix()), str(stamp.mode).encode(), data):
-            digest.update(len(field).to_bytes(8, "big"))
-            digest.update(field)
+        for component in (os.fsencode(path.as_posix()), str(stamp.mode).encode(), data):
+            digest.update(len(component).to_bytes(8, "big"))
+            digest.update(component)
 
     visit(Path("."))
 
@@ -377,7 +439,7 @@ def _skill_skips(element: Element, catalog: Path) -> Iterator[str]:
 
 
 def _collect_skills(
-    elements: Iterable[Element], catalog: Path
+    elements: Iterable[Element], catalog: Path, skills_path: Path
 ) -> tuple[dict[Path, _Skill], dict[str, Path], tuple[str, ...]]:
     skills: dict[Path, _Skill] = {}
     names: dict[str, Path] = {}
@@ -388,7 +450,7 @@ def _collect_skills(
             if bundle in seen_sources:
                 continue
             source = bundle.relative_to(catalog).as_posix()
-            destination = _SKILLS / bundle.name
+            destination = skills_path / bundle.name
             anchored_path_pattern(destination)  # Verify one literal line.
             name, fingerprint = _bundle_metadata(bundle)
             seen_sources.add(bundle)
@@ -411,11 +473,11 @@ def _collect_skills(
 
 
 def _check_unmanaged_skill_names(
-    root: Path, names: dict[str, Path], owned: Iterable[Path]
+    root: Path, skills_path: Path, names: dict[str, Path], owned: Iterable[Path]
 ) -> None:
     if not names:
         return
-    skills_root = root / _SKILLS
+    skills_root = root / skills_path
     managed = {root / path for path in owned}
 
     def read_skill(path: Path) -> bool:
@@ -470,7 +532,7 @@ def iter_pi_skill_pairs(
 ) -> Iterator[tuple[Path, Path]]:
     """Resolve the complete bundle paths discoverable by native Pi."""
     try:
-        skills, _, _ = _collect_skills([element], catalog.resolve())
+        skills, _, _ = _collect_skills([element], catalog.resolve(), _SKILLS)
     except OSError as exc:
         raise SourceError(f"Cannot read Pi catalog {catalog}: {exc}") from exc
     for path, skill in skills.items():
@@ -479,6 +541,7 @@ def iter_pi_skill_pairs(
 
 def _load_ownership(
     snapshot: _Snapshot,
+    layout: _PiLayout,
 ) -> tuple[dict[Path, _Skill], _HookOwnership | None, PiMcpOwnership | None]:
     if snapshot.stamp is None:
         return {}, None, None
@@ -486,10 +549,14 @@ def _load_ownership(
         if not isinstance(snapshot.content, bytes):
             raise ValueError("expected a regular file")
         raw = json.loads(snapshot.content, object_pairs_hook=unique_json)
+        required = {"version", "skills"}
+        if layout.scope == "user":
+            required.add("scope")
         if (
             not isinstance(raw, dict)
-            or not {"version", "skills"} <= raw.keys()
-            or not raw.keys() <= {"version", "skills", "hooks", "mcp"}
+            or not required <= raw.keys()
+            or not raw.keys() <= required | {"hooks", "mcp"}
+            or ("scope" in raw and raw["scope"] != layout.scope)
             or type(raw["version"]) is not int
             or raw["version"] != _OWNERSHIP_VERSION
             or not isinstance(raw["skills"], dict)
@@ -500,7 +567,7 @@ def _load_ownership(
             path = Path(label)
             if (
                 label != path.as_posix()
-                or path.parent != _SKILLS
+                or path.parent != layout.skills
                 or path.name.startswith(".")
                 or "\x00" in label
                 or not isinstance(row, dict)
@@ -561,7 +628,9 @@ def _load_ownership(
         mcp = load_mcp_ownership(raw["mcp"]) if "mcp" in raw else None
         return result, hooks, mcp
     except ValueError as exc:
-        raise ConfigError(f"Invalid Pi ownership registry {_OWNERSHIP}: {exc}") from exc
+        raise ConfigError(
+            f"Invalid Pi ownership registry {layout.ownership}: {exc}"
+        ) from exc
 
 
 def iter_pi_local_paths(root: Path) -> Iterator[Path]:
@@ -572,7 +641,7 @@ def iter_pi_local_paths(root: Path) -> Iterator[Path]:
     registry = _snapshot(root / _OWNERSHIP, read_file=True)
     if registry.stamp is None:
         return
-    skills, hooks, mcp = _load_ownership(registry)
+    skills, hooks, mcp = _load_ownership(registry, _PROJECT_LAYOUT)
     yield _OWNERSHIP
     skills_dir = _lstat(root / _SKILLS)
     if skills_dir is not None and stat.S_ISDIR(skills_dir.mode):
@@ -600,7 +669,7 @@ def _json_bytes(data: object, *, sort_keys: bool = False) -> bytes:
 
 
 def _collect_hooks(
-    storage_root: Path, elements: Iterable[Element]
+    storage_root: Path, elements: Iterable[Element], *, scope: PiScope
 ) -> PiHookPlan | None:
     return collect_pi_hooks(
         storage_root,
@@ -610,6 +679,7 @@ def _collect_hooks(
 
 def _plan_hooks(
     root: Path,
+    path: Path,
     hooks: PiHookPlan | None,
     recorded: _HookOwnership | None,
     parents: dict[Path, _FileStamp | None],
@@ -620,26 +690,26 @@ def _plan_hooks(
     if hooks is None and recorded is None:
         return None
 
-    parent = _HOOKS.parent
+    parent = path.parent
     stamp = _lstat(root / parent)
     if stamp is not None:
         _real_dir(root / parent, stamp)
     parents[parent] = stamp
 
-    current = _snapshot(root / _HOOKS, read_file=True)
-    leaves[_HOOKS] = current
+    current = _snapshot(root / path, read_file=True)
+    leaves[path] = current
     checksum = (
         hashlib.sha256(current.content).hexdigest()
         if isinstance(current.content, bytes)
         else None
     )
     if current.stamp is not None and (recorded is None or checksum != recorded.sha256):
-        raise ConfigError(f"Pi destination is foreign or was replaced: {_HOOKS}")
+        raise ConfigError(f"Pi destination is foreign or was replaced: {path}")
 
     if hooks is None:
-        drift.append(f"{_HOOKS} RETIRED (no longer selected)")
+        drift.append(f"{path} RETIRED (no longer selected)")
         if current.stamp is not None:
-            changes.append(PiFileChange(_HOOKS, current, None))
+            changes.append(PiFileChange(path, current, None))
         return None
 
     wanted = _HookOwnership(
@@ -648,16 +718,16 @@ def _plan_hooks(
         PI_HOOK_GENERATOR_VERSION,
     )
     if current.stamp is None:
-        drift.append(f"{_HOOKS} MISSING")
+        drift.append(f"{path} MISSING")
     elif recorded is not None:
         if recorded.generator != wanted.generator:
-            drift.append(f"{_HOOKS} STALE (generator changed)")
+            drift.append(f"{path} STALE (generator changed)")
         elif recorded.fingerprint != wanted.fingerprint:
-            drift.append(f"{_HOOKS} STALE (source changed)")
+            drift.append(f"{path} STALE (source changed)")
         elif checksum != wanted.sha256:
-            drift.append(f"{_HOOKS} STALE (generated content changed)")
+            drift.append(f"{path} STALE (generated content changed)")
     if current.content != hooks.content:
-        changes.append(PiFileChange(_HOOKS, current, hooks.content))
+        changes.append(PiFileChange(path, current, hooks.content))
     return wanted
 
 
@@ -674,6 +744,7 @@ def _collect_mcp(packages: Sequence[str], catalog: Path) -> PiMcpPlan | None:
 
 def _plan_mcp(
     root: Path,
+    path: Path,
     mcp: PiMcpPlan | None,
     recorded: PiMcpOwnership | None,
     leaves: dict[Path, _Snapshot],
@@ -683,15 +754,15 @@ def _plan_mcp(
     if (mcp is None or not mcp.servers) and recorded is None:
         return None
 
-    current = _snapshot(root / PI_MCP_PATH, read_file=True)
+    current = _snapshot(root / path, read_file=True)
     if current.stamp is not None and not isinstance(current.content, bytes):
-        raise ConfigError(f"Pi requires a regular MCP config file at {PI_MCP_PATH}")
-    leaves[PI_MCP_PATH] = current
+        raise ConfigError(f"Pi requires a regular MCP config file at {path}")
+    leaves[path] = current
     content = current.content if isinstance(current.content, bytes) else None
-    updated, ownership, mcp_drift = plan_mcp_update(content, mcp, recorded)
+    updated, ownership, mcp_drift = plan_mcp_update(content, mcp, recorded, path=path)
     drift.extend(mcp_drift)
     if updated != content:
-        changes.append(PiFileChange(PI_MCP_PATH, current, updated))
+        changes.append(PiFileChange(path, current, updated))
     return ownership
 
 
@@ -705,20 +776,15 @@ def _plan_pi_project(
     enabled = Target.PI.value in targets
     if not enabled:
         pi_stamp = _lstat(root / _PI)
-        if pi_stamp is None or not stat.S_ISDIR(pi_stamp.mode):
+        if pi_stamp is not None and stat.S_ISLNK(pi_stamp.mode):
+            _assert_project_profile_distinct(root)
+        if (
+            pi_stamp is None
+            or not stat.S_ISDIR(pi_stamp.mode)
+            or _lstat(root / _OWNERSHIP) is None
+        ):
             return None
-        if _lstat(root / _OWNERSHIP) is None:
-            return None
-
-    parents: dict[Path, _FileStamp | None] = {}
-    for path in (Path("."), _PI, _SKILLS):
-        stamp = _lstat(root / path)
-        if stamp is not None or path == Path("."):
-            _real_dir(root / path, stamp)
-        parents[path] = stamp
-
-    registry = _snapshot(root / _OWNERSHIP, read_file=True)
-    recorded, recorded_hooks, recorded_mcp = _load_ownership(registry)
+    _assert_project_profile_distinct(root)
     manifest_path = project_manifest_path(root)
     initial_manifest = _snapshot(manifest_path, read_file=True)
     if not isinstance(initial_manifest.content, bytes):
@@ -736,15 +802,46 @@ def _plan_pi_project(
         data["packages"] = list(packages)
         updated_manifest = _json_bytes(data)
 
+    return _plan_pi_resources(
+        root,
+        packages,
+        catalog,
+        targets,
+        _PROJECT_LAYOUT,
+        initial_manifest,
+        updated_manifest,
+    )
+
+
+def _plan_pi_resources(
+    root: Path,
+    packages: Sequence[str],
+    catalog: Path,
+    targets: Sequence[str],
+    layout: _PiLayout,
+    initial_manifest: _Snapshot,
+    updated_manifest: bytes | None,
+    global_paths: _GlobalPaths | None = None,
+) -> PiPlan:
+    enabled = Target.PI.value in targets
+    parents: dict[Path, _FileStamp | None] = {}
+    for path in dict.fromkeys((Path("."), layout.directory, layout.skills)):
+        stamp = _lstat(root / path)
+        if stamp is not None or (path == Path(".") and layout.scope == "project"):
+            _real_dir(root / path, stamp)
+        parents[path] = stamp
+
+    registry = _snapshot(root / layout.ownership, read_file=True)
+    recorded, recorded_hooks, recorded_mcp = _load_ownership(registry, layout)
     storage_root = catalog.parent.absolute()
     if enabled:
         catalog = catalog.resolve()
     elements = parse_elements(list(packages)) if enabled else []
-    skills, names, skipped = _collect_skills(elements, catalog)
-    hooks = _collect_hooks(storage_root, elements)
+    skills, names, skipped = _collect_skills(elements, catalog, layout.skills)
+    hooks = _collect_hooks(storage_root, elements, scope=layout.scope)
     mcp = _collect_mcp(packages, catalog) if enabled else None
     changes: list[PiFileChange] = []
-    leaves = {_OWNERSHIP: registry}
+    leaves = {layout.ownership: registry}
     drift: list[str] = []
     for path in sorted(skills.keys() | recorded.keys()):
         current = _snapshot(root / path)
@@ -770,11 +867,13 @@ def _plan_pi_project(
             elif previous.fingerprint != wanted.fingerprint:
                 drift.append(f"{path} STALE (source changed)")
 
-    _check_unmanaged_skill_names(root, names, recorded.keys())
+    _check_unmanaged_skill_names(root, layout.skills, names, recorded)
     hook_ownership = _plan_hooks(
-        root, hooks, recorded_hooks, parents, leaves, changes, drift
+        root, layout.hooks, hooks, recorded_hooks, parents, leaves, changes, drift
     )
-    mcp_ownership = _plan_mcp(root, mcp, recorded_mcp, leaves, changes, drift)
+    mcp_ownership = _plan_mcp(
+        root, layout.mcp, mcp, recorded_mcp, leaves, changes, drift
+    )
     has_resources = (
         bool(skills) or hook_ownership is not None or mcp_ownership is not None
     )
@@ -790,6 +889,8 @@ def _plan_pi_project(
                 path.as_posix(): asdict(value) for path, value in skills.items()
             },
         }
+        if layout.scope == "user":
+            updated_ownership["scope"] = layout.scope
         if hook_ownership is not None:
             updated_ownership["hooks"] = asdict(hook_ownership)
         if mcp_ownership is not None:
@@ -797,15 +898,15 @@ def _plan_pi_project(
         updated_registry = (
             _json_bytes(updated_ownership, sort_keys=True) if has_resources else None
         )
-        changes.append(PiFileChange(_OWNERSHIP, registry, updated_registry))
+        changes.append(PiFileChange(layout.ownership, registry, updated_registry))
         if not drift:
-            drift.append(f"{_OWNERSHIP} STALE (no resources remain)")
+            drift.append(f"{layout.ownership} STALE (no resources remain)")
 
     resources = set(skills)
     if hooks is not None:
-        resources.add(_HOOKS)
+        resources.add(layout.hooks)
     if mcp_ownership is not None:
-        resources.add(PI_MCP_PATH)
+        resources.add(layout.mcp)
     return PiPlan(
         root,
         catalog,
@@ -822,6 +923,8 @@ def _plan_pi_project(
         mcp,
         tuple(changes),
         PiReport(tuple(sorted(resources)), tuple(drift), skipped),
+        layout,
+        global_paths,
     )
 
 
@@ -842,6 +945,162 @@ def plan_pi_project(
         )
     except (OSError, ValueError, RuntimeError) as exc:
         raise ConfigError(f"Cannot preflight Pi project {root}: {exc}") from exc
+
+
+def _same_directory(left: Path, right: Path) -> bool:
+    if left == right:
+        return True
+    try:
+        return left.samefile(right)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _assert_project_profile_distinct(root: Path) -> None:
+    project = (root / _PI).resolve()
+    profile = pi_agent_dir().resolve()
+    if _same_directory(project, profile):
+        raise ConfigError(f"Pi project directory aliases the user profile: {project}")
+
+
+def _assert_user_profile_distinct(profile: Path, canonical: Path) -> None:
+    for candidate in {profile, canonical}:
+        if _same_directory(candidate, candidate.parent / _PI) and (
+            _lstat(project_manifest_path(candidate.parent)) is not None
+            or _lstat(candidate / _USER_LAYOUT.ownership) is not None
+            and not _is_user_registry(candidate / _USER_LAYOUT.ownership)
+        ):
+            raise ConfigError(
+                f"Pi user profile aliases a project directory: {candidate}"
+            )
+
+    current_project = find_project_root()
+    if current_project is not None and _same_directory(
+        (current_project / _PI).resolve(), canonical
+    ):
+        raise ConfigError(f"Pi user profile aliases a project directory: {canonical}")
+
+
+def _is_user_registry(path: Path) -> bool:
+    try:
+        _load_ownership(_snapshot(path, read_file=True), _USER_LAYOUT)
+    except ConfigError:
+        return False
+    return True
+
+
+def _global_manifest_snapshot(path: Path) -> _Snapshot:
+    snapshot = _snapshot(path, read_file=True)
+    if snapshot.stamp is not None and not isinstance(snapshot.content, bytes):
+        raise ConfigError(f"Pi requires a regular manifest file at {path}")
+    return snapshot
+
+
+def _parse_global_manifest(
+    path: Path, snapshot: _Snapshot
+) -> tuple[dict[str, Any], PiGlobalManifestSnapshot]:
+    raw = cast(bytes | None, snapshot.content)
+    data = {} if raw is None else json.loads(raw)
+    if not isinstance(data, dict):
+        raise ConfigError(f"Manifest {path} must contain a JSON object")
+    packages = data.get("packages", [])
+    targets = data.get("targets", [Target.CLAUDE.value])
+    for key, values in (("packages", packages), ("targets", targets)):
+        if not isinstance(values, list) or not all(
+            isinstance(value, str) for value in values
+        ):
+            raise ConfigError(f"Manifest {path} {key!r} must be a list of strings")
+    return data, PiGlobalManifestSnapshot(raw, tuple(packages), tuple(targets))
+
+
+def read_pi_global_manifest() -> PiGlobalManifestSnapshot:
+    """Read the exact preimage and parse its effective package and target lists."""
+    path = global_manifest_path().absolute()
+    try:
+        _, parsed = _parse_global_manifest(path, _global_manifest_snapshot(path))
+        return parsed
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"Cannot read Pi manifest {path}: {exc}") from exc
+
+
+def _plan_directory(directory: Path) -> _DirectoryPlan:
+    absent: list[Path] = []
+    anchor = directory
+    while (stamp := _lstat(anchor)) is None:
+        absent.append(anchor)
+        anchor = anchor.parent
+    _real_dir(anchor, stamp)
+    parents: dict[Path, _FileStamp | None] = {Path("."): stamp}
+    parents.update((path.relative_to(anchor), None) for path in reversed(absent))
+    return _DirectoryPlan(anchor, parents)
+
+
+def _has_profile_registry(root: Path) -> bool:
+    try:
+        return _lstat(root / _USER_LAYOUT.ownership) is not None
+    except NotADirectoryError:
+        return False
+
+
+def _plan_pi_global(
+    packages: Sequence[str],
+    catalog: Path,
+    targets: Sequence[str],
+    update: PiGlobalManifestUpdate | None,
+) -> PiPlan | None:
+    profile = pi_agent_dir()
+    root = profile.resolve()
+    explicit_targets = update is not None and update.targets is not None
+    relevant = (
+        Target.PI.value in targets or explicit_targets or _has_profile_registry(root)
+    )
+    if not relevant and update is None:
+        return None
+
+    manifest = global_manifest_path().absolute()
+    manifest_path = manifest.parent.resolve() / manifest.name
+    initial = _global_manifest_snapshot(manifest_path)
+    if update is not None and initial.content != update.expected:
+        raise ConfigError(f"Pi manifest changed before preflight: {manifest_path}")
+    if not relevant:
+        return None
+    _assert_user_profile_distinct(profile, root)
+    data, selected = _parse_global_manifest(manifest_path, initial)
+    updated = None
+    if update is not None:
+        delta: dict[str, list[str]] = {}
+        if update.packages is not None and tuple(update.packages) != selected.packages:
+            delta["packages"] = list(update.packages)
+        if update.targets is not None and tuple(update.targets) != selected.targets:
+            delta["targets"] = list(update.targets)
+        if delta:
+            data.update(delta)
+            updated = _json_bytes(data)
+
+    paths = _GlobalPaths(
+        profile,
+        _plan_directory(root),
+        manifest,
+        manifest_path,
+        _plan_directory(manifest_path.parent),
+    )
+    return _plan_pi_resources(
+        root, packages, catalog, targets, _USER_LAYOUT, initial, updated, paths
+    )
+
+
+def plan_pi_global(
+    packages: Sequence[str],
+    catalog: Path,
+    targets: Sequence[str],
+    *,
+    manifest_update: PiGlobalManifestUpdate | None = None,
+) -> PiPlan | None:
+    """Plan native user resources and an optional manifest update without writes."""
+    try:
+        return _plan_pi_global(packages, catalog, targets, manifest_update)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ConfigError(f"Cannot preflight Pi user profile: {exc}") from exc
 
 
 def _assert_parents(
@@ -1080,103 +1339,191 @@ def _transaction_directory(
     return root / name, os.open(name, _dir_flags(), dir_fd=project_fd)
 
 
-def _apply_changes(
-    plan: PiPlan, changes: list[PiFileChange], project_fd: int | None
-) -> None:
-    parents = plan.parents.copy()
-    _verify_directory(plan.root, parents[Path(".")], project_fd)
-    opened = {Path("."): project_fd}
-    created: list[Path] = []
-    # The transaction directory is outside the Pi discovery trees.
-    directory, stage_fd = _transaction_directory(plan.root, project_fd)
-    recover: set[Path] = set()
-    cleanup = False
-    applied: list[_Publication] = []
-    originals: list[tuple[Path, PiFileChange]] = []
-    handles = ExitStack()
-    try:
-        _stage(directory / ".gitignore", b"*\n", 0o600, stage_fd)
-        staged = [
-            _stage_change(directory, stage_fd, index, change)
-            for index, change in enumerate(changes)
-        ]
-        for index, (change, (after, written)) in enumerate(
-            zip(changes, staged, strict=True)
-        ):
-            parent = _destination_parent(
-                plan.root,
-                change.path,
-                parents,
-                opened,
-                handles,
-                created if written is not None else None,
-            )
-            _assert_parents(plan.root, change.path, parents)
-            _assert_leaf(plan.root, change.path, change.before, parent=parent)
-            destination = plan.root / change.path
-            entry = _Publication(change.path, parent, written=written)
-            applied.append(entry)
-            if change.before.stamp is not None:
-                held = directory / f"{index}.old"
-                entry.held = held
-                recover.add(held)
-                _move_leaf(destination, held, source_fd=parent, destination_fd=stage_fd)
-                if not _matches_captured(held, change.before, stage_fd):
-                    raise ConfigError(
-                        f"Pi destination changed at publication: {change.path}"
-                    )
-                originals.append((held, change))
-            if written is not None:
-                _publish_new(
-                    after, destination, source_fd=stage_fd, destination_fd=parent
-                )
-                entry.published = True
-            _assert_parents(plan.root, change.path, parents)
+@dataclass
+class _WriteRoot:
+    path: Path
+    parents: dict[Path, _FileStamp | None]
+    opened: dict[Path, int | None]
+    created: list[Path] = field(default_factory=list)
 
-        for held, change in originals:
-            if not _matches_captured(held, change.before, stage_fd):
-                raise ConfigError(
-                    f"Pi destination changed during publication: {change.path}"
-                )
-        # A parent may change after the last write to that particular directory.
-        for parent_path in opened:
-            _assert_parents(plan.root, parent_path / "child", parents)
-        cleanup = True
-    except (AiDotfilesError, OSError, KeyboardInterrupt) as exc:
-        failed: list[str] = []
-        for index, entry in enumerate(reversed(applied)):
-            try:
-                _undo_publication(
-                    entry,
-                    plan.root / entry.path,
-                    directory / f"{index}.undo",
-                    stage_fd,
-                    recover,
-                )
-            except (AiDotfilesError, OSError) as rollback_error:
-                failed.append(f"{entry.path}: {rollback_error}")
+    def pin_parent(self, path: Path, handles: ExitStack, *, create: bool) -> int | None:
+        return _destination_parent(
+            self.path,
+            path,
+            self.parents,
+            self.opened,
+            handles,
+            self.created if create else None,
+        )
 
-        # On Windows release child handles before removing our empty directories.
-        if project_fd is None:
-            handles.close()
-        for path in reversed(created):
+    def assert_parents(self, path: Path) -> None:
+        _assert_parents(self.path, path, self.parents)
+
+    def remove_created(self, failures: list[str]) -> None:
+        for path in reversed(self.created):
             try:
-                parent = opened[path.parent]
-                captured = _lstat(plan.root / path, parent=parent)
-                expected = parents[path]
+                parent = self.opened[path.parent]
+                captured = _lstat(self.path / path, parent=parent)
+                expected = self.parents[path]
                 if (
                     captured is None
                     or expected is None
                     or captured.identity() != expected.identity()
                 ):
                     raise ConfigError("directory changed since creation")
-                os.rmdir(_at(plan.root / path, parent), dir_fd=parent)
-            except (AiDotfilesError, OSError) as rollback_error:
-                failed.append(f"{path}: {rollback_error}")
+                os.rmdir(_at(self.path / path, parent), dir_fd=parent)
+            except (AiDotfilesError, OSError) as exc:
+                failures.append(f"{self.path / path}: {exc}")
+
+
+@dataclass
+class _StageDirectory:
+    path: Path
+    parent_fd: int | None
+    fd: int | None
+    stamp: _FileStamp | None
+    recover: set[Path] = field(default_factory=set)
+
+
+@dataclass(frozen=True)
+class _StagedChange:
+    root: _WriteRoot
+    change: PiFileChange
+    directory: _StageDirectory
+    after: Path
+    written: _Snapshot | None
+
+
+def _stage_changes(
+    writes: list[tuple[_WriteRoot, PiFileChange]],
+    staging: dict[Path, _StageDirectory],
+    handles: ExitStack,
+    *,
+    beside_destination: bool,
+) -> list[_StagedChange]:
+    staged = []
+    for index, (root, change) in enumerate(writes):
+        parent_path = root.path
+        fd = root.opened[Path(".")]
+        if beside_destination:
+            root.assert_parents(change.path)
+            fd = root.pin_parent(change.path, handles, create=change.after is not None)
+            root.assert_parents(change.path)
+            parent_path /= change.path.parent
+        if parent_path not in staging:
+            directory, stage_fd = _transaction_directory(parent_path, fd)
+            stamp = (
+                _FileStamp.from_stat(os.fstat(stage_fd))
+                if stage_fd is not None
+                else _lstat(directory)
+            )
+            staging[parent_path] = _StageDirectory(directory, fd, stage_fd, stamp)
+            _stage(directory / ".gitignore", b"*\n", 0o600, stage_fd)
+        stage = staging[parent_path]
+        after, written = _stage_change(stage.path, stage.fd, index, change)
+        staged.append(_StagedChange(root, change, stage, after, written))
+    return staged
+
+
+def _publish_transaction(
+    writes: list[tuple[_WriteRoot, PiFileChange]],
+    *,
+    beside_destination: bool = False,
+    validate: Callable[[], None] | None = None,
+) -> None:
+    staging: dict[Path, _StageDirectory] = {}
+    applied: list[tuple[_StagedChange, _Publication]] = []
+    roots = {root.path: root for root, _ in writes}
+    cleanup = False
+    handles = ExitStack()
+    try:
+        # Keep each captured leaf on the filesystem of its destination.
+        staged = _stage_changes(
+            writes,
+            staging,
+            handles,
+            beside_destination=beside_destination,
+        )
+        for index, item in enumerate(staged):
+            root, change, stage = item.root, item.change, item.directory
+            parent = root.pin_parent(
+                change.path, handles, create=item.written is not None
+            )
+            root.assert_parents(change.path)
+            _assert_leaf(root.path, change.path, change.before, parent=parent)
+            destination = root.path / change.path
+            entry = _Publication(change.path, parent, written=item.written)
+            applied.append((item, entry))
+            if change.before.stamp is not None:
+                held = stage.path / f"{index}.old"
+                entry.held = held
+                stage.recover.add(held)
+                _move_leaf(destination, held, source_fd=parent, destination_fd=stage.fd)
+                if not _matches_captured(held, change.before, stage.fd):
+                    raise ConfigError(
+                        f"Pi destination changed at publication: {change.path}"
+                    )
+            if item.written is not None:
+                _publish_new(
+                    item.after, destination, source_fd=stage.fd, destination_fd=parent
+                )
+                entry.published = True
+            root.assert_parents(change.path)
+
+        for item, entry in applied:
+            if entry.held is not None and not _matches_captured(
+                entry.held, item.change.before, item.directory.fd
+            ):
+                raise ConfigError(
+                    f"Pi destination changed during publication: {entry.path}"
+                )
+            if beside_destination:
+                destination = item.root.path / entry.path
+                unchanged = (
+                    _lstat(destination, parent=entry.parent) is None
+                    if entry.written is None
+                    else _matches_captured(destination, entry.written, entry.parent)
+                )
+                if not unchanged:
+                    raise ConfigError(
+                        f"Pi destination changed during publication: {entry.path}"
+                    )
+        for root in roots.values():
+            # A parent may change after the last write to that particular directory.
+            for path in root.opened:
+                root.assert_parents(path / "child")
+        if validate is not None:
+            validate()
+        cleanup = True
+    except (
+        AiDotfilesError,
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyboardInterrupt,
+    ) as exc:
+        failed: list[str] = []
+        for index, (item, entry) in enumerate(reversed(applied)):
+            stage = item.directory
+            try:
+                _undo_publication(
+                    entry,
+                    item.root.path / entry.path,
+                    stage.path / f"{index}.undo",
+                    stage.fd,
+                    stage.recover,
+                )
+            except (AiDotfilesError, OSError) as error:
+                failed.append(f"{entry.path}: {error}")
+        # Remove staging before trying to remove newly created destination parents.
+        retained = _clean_staging(staging, failed)
+        if sys.platform == "win32":
+            handles.close()
+        for root in reversed(list(roots.values())):
+            root.remove_created(failed)
         suffix = f"; rollback incomplete ({'; '.join(failed)})" if failed else ""
-        if recover:
-            suffix += f"; files retained at {directory}"
-        cleanup = not recover
+        if retained:
+            suffix += f"; files retained at {', '.join(map(str, retained))}"
         if isinstance(exc, KeyboardInterrupt) and not suffix:
             raise
         message = (
@@ -1186,12 +1533,59 @@ def _apply_changes(
         )
         raise LinkError(f"{message}{suffix}") from exc
     finally:
-        handles.close()
-        if stage_fd is not None:
-            os.close(stage_fd)
-        # An unexpected exception or an interrupted rollback leaves custody intact.
-        if cleanup:
-            shutil.rmtree(_at(directory, project_fd), dir_fd=project_fd)
+        try:
+            if cleanup:
+                failures: list[str] = []
+                retained = _clean_staging(staging, failures, committed=True)
+                if failures:
+                    raise LinkError(
+                        f"Pi transaction committed; cannot remove staging at "
+                        f"{', '.join(map(str, retained))}: {'; '.join(failures)}"
+                    )
+        finally:
+            handles.close()
+            # Unexpected errors and interrupted rollback leave custody intact.
+            for stage in staging.values():
+                if stage.fd is not None:
+                    os.close(stage.fd)
+
+
+def _clean_staging(
+    staging: dict[Path, _StageDirectory],
+    failures: list[str],
+    *,
+    committed: bool = False,
+) -> list[Path]:
+    retained = []
+    for stage in staging.values():
+        if stage.fd is not None:
+            os.close(stage.fd)
+            stage.fd = None
+        if stage.recover and not committed:
+            retained.append(stage.path)
+            continue
+        try:
+            current = _lstat(stage.path, parent=stage.parent_fd)
+            if (
+                current is None
+                or stage.stamp is None
+                or current.identity() != stage.stamp.identity()
+            ):
+                raise ConfigError("staging directory changed")
+            shutil.rmtree(_at(stage.path, stage.parent_fd), dir_fd=stage.parent_fd)
+        except (AiDotfilesError, OSError) as exc:
+            failures.append(f"{stage.path}: {exc}")
+            retained.append(stage.path)
+    return retained
+
+
+def _apply_changes(
+    plan: PiPlan, changes: list[PiFileChange], project_fd: int | None
+) -> None:
+    parents = plan.parents.copy()
+    _verify_directory(plan.root, parents[Path(".")], project_fd)
+    root = _WriteRoot(plan.root, parents, {Path("."): project_fd})
+    _publish_transaction([(root, change) for change in changes])
 
 
 @contextmanager
@@ -1218,6 +1612,9 @@ def _commit_plan(
     manifest_change: Sequence[str] | None,
     project_fd: int | None,
 ) -> list[PiFileChange]:
+    if plan.layout.scope != "project":
+        raise ConfigError("Expected a Pi project plan")
+    _assert_project_profile_distinct(plan.root)
     changes = list(plan.changes)
     if manifest_change is not None:
         if plan.has_legacy_target or tuple(manifest_change) != plan.packages:
@@ -1240,22 +1637,35 @@ def _commit_plan(
             raise ConfigError(f"Pi manifest changed after preflight: {manifest_path}")
     else:
         _assert_leaf(plan.root, manifest_path, plan.initial_manifest)
-    for path, expected in plan.leaves.items():
-        _assert_parents(plan.root, path, plan.parents)
-        _assert_leaf(plan.root, path, expected)
-    if plan.enabled and changes:
-        elements = parse_elements(list(plan.packages))
-        skills, names, _ = _collect_skills(elements, plan.catalog)
-        if skills != plan.skills:
-            raise ConfigError("Pi skill sources changed after preflight")
-        _check_unmanaged_skill_names(plan.root, names, plan.leaves.keys())
-        if _collect_hooks(plan.storage_root, elements) != plan.hooks:
-            raise ConfigError("Pi hook sources changed after preflight")
-        if _collect_mcp(plan.packages, plan.catalog) != plan.mcp:
-            raise ConfigError("Pi MCP sources changed after preflight")
+    _revalidate_pi_resources(plan, recheck_sources=bool(changes))
     if changes:
         _apply_changes(plan, changes, project_fd)
     return changes
+
+
+def _revalidate_pi_resources(plan: PiPlan, *, recheck_sources: bool) -> None:
+    for path, expected in plan.leaves.items():
+        _assert_parents(plan.root, path, plan.parents)
+        _assert_leaf(plan.root, path, expected)
+    if recheck_sources:
+        _revalidate_pi_sources(plan)
+
+
+def _revalidate_pi_sources(plan: PiPlan) -> None:
+    if not plan.enabled:
+        return
+    elements = parse_elements(list(plan.packages))
+    skills, names, _ = _collect_skills(elements, plan.catalog, plan.layout.skills)
+    if skills != plan.skills:
+        raise ConfigError("Pi skill sources changed after preflight")
+    _check_unmanaged_skill_names(plan.root, plan.layout.skills, names, plan.leaves)
+    if (
+        _collect_hooks(plan.storage_root, elements, scope=plan.layout.scope)
+        != plan.hooks
+    ):
+        raise ConfigError("Pi hook sources changed after preflight")
+    if _collect_mcp(plan.packages, plan.catalog) != plan.mcp:
+        raise ConfigError("Pi MCP sources changed after preflight")
 
 
 def apply_pi_project(
@@ -1282,3 +1692,133 @@ def apply_pi_project(
         plan.report.skipped,
         tuple(change.path for change in changes if change.path != manifest_path),
     )
+
+
+def _assert_global_paths(plan: PiPlan, paths: _GlobalPaths) -> None:
+    if pi_agent_dir() != paths.profile or paths.profile.resolve() != plan.root:
+        raise ConfigError(f"Pi user profile changed after preflight: {paths.profile}")
+    if (
+        global_manifest_path().absolute() != paths.manifest
+        or paths.manifest.parent.resolve() != paths.manifest_path.parent
+    ):
+        raise ConfigError(
+            f"Pi manifest directory changed after preflight: {paths.manifest}"
+        )
+    _assert_user_profile_distinct(paths.profile, plan.root)
+
+
+def _global_write_roots(
+    plan: PiPlan, paths: _GlobalPaths, locks: ExitStack
+) -> tuple[_WriteRoot, _WriteRoot]:
+    snapshots: dict[Path, dict[Path, _FileStamp | None]] = {}
+    for directory in (paths.profile_dirs, paths.manifest_dirs):
+        parents = snapshots.setdefault(directory.anchor, {})
+        parents.update(directory.parents)
+    profile_prefix = plan.root.relative_to(paths.profile_dirs.anchor)
+    profile_parents = snapshots[paths.profile_dirs.anchor]
+    for path, stamp in plan.parents.items():
+        relative = profile_prefix / path
+        if relative in profile_parents:
+            before = profile_parents[relative]
+            if (before is None) != (stamp is None) or (
+                before is not None
+                and stamp is not None
+                and before.identity() != stamp.identity()
+            ):
+                raise ConfigError(f"Pi profile changed before preflight: {plan.root}")
+        profile_parents[relative] = stamp
+
+    roots = {}
+    for anchor, parents in sorted(snapshots.items()):
+        root_fd = locks.enter_context(_project_write_lock(anchor))
+        _verify_directory(anchor, parents[Path(".")], root_fd)
+        roots[anchor] = _WriteRoot(anchor, parents, {Path("."): root_fd})
+    return roots[paths.profile_dirs.anchor], roots[paths.manifest_dirs.anchor]
+
+
+def _apply_pi_global(
+    plan: PiPlan,
+    paths: _GlobalPaths,
+    manifest_mode: Literal["guarded", "legacy"],
+    locks: ExitStack,
+) -> PiReport:
+    _assert_global_paths(plan, paths)
+    profile, storage = _global_write_roots(plan, paths, locks)
+    profile.assert_parents(plan.root.relative_to(profile.path) / "child")
+    relative_manifest = paths.manifest_path.relative_to(storage.path)
+    storage.assert_parents(relative_manifest)
+    # Pin an existing manifest parent even when the file is written by a legacy target.
+    manifest_parent = (
+        storage.pin_parent(relative_manifest, locks, create=False)
+        if storage.parents[relative_manifest.parent] is not None
+        else None
+    )
+    manifest_before = _snapshot(
+        paths.manifest_path,
+        read_file=True,
+        parent=manifest_parent,
+    )
+    if manifest_mode == "legacy" and plan.updated_manifest is not None:
+        content = manifest_before.content
+        if (
+            not isinstance(content, bytes)
+            or content.replace(b"\r\n", b"\n") != plan.updated_manifest
+        ):
+            raise ConfigError(
+                f"Pi manifest changed after preflight: {paths.manifest_path}"
+            )
+    elif manifest_before != plan.initial_manifest:
+        raise ConfigError(f"Pi manifest changed after preflight: {paths.manifest_path}")
+
+    update_manifest = manifest_mode == "guarded" and plan.updated_manifest is not None
+    _revalidate_pi_resources(
+        plan, recheck_sources=bool(plan.changes or update_manifest)
+    )
+    prefix = plan.root.relative_to(profile.path)
+    writes = [
+        (profile, PiFileChange(prefix / change.path, change.before, change.after))
+        for change in plan.changes
+    ]
+    if update_manifest:
+        writes.append(
+            (
+                storage,
+                PiFileChange(relative_manifest, manifest_before, plan.updated_manifest),
+            )
+        )
+
+    def validate() -> None:
+        _assert_global_paths(plan, paths)
+        if not update_manifest:
+            storage.assert_parents(relative_manifest)
+            _assert_leaf(
+                storage.path, relative_manifest, manifest_before, parent=manifest_parent
+            )
+        _revalidate_pi_sources(plan)
+
+    if writes:
+        _publish_transaction(writes, beside_destination=True, validate=validate)
+    return PiReport(
+        plan.report.resources,
+        plan.report.drift,
+        plan.report.skipped,
+        tuple(change.path for change in plan.changes),
+    )
+
+
+def apply_pi_global(
+    plan: PiPlan, *, manifest_mode: Literal["guarded", "legacy"] = "guarded"
+) -> PiReport:
+    """Publish a user profile plan, committing a guarded manifest update last."""
+    if plan.global_paths is None:
+        raise ConfigError("Expected a Pi user profile plan")
+    try:
+        with ExitStack() as locks:
+            return _apply_pi_global(plan, plan.global_paths, manifest_mode, locks)
+    except (AiDotfilesError, OSError, RuntimeError) as exc:
+        recovery = (
+            " Run 'ai-dotfiles install -g' to complete Pi installation."
+            if manifest_mode == "legacy"
+            else ""
+        )
+        raise LinkError(f"Pi installation failed: {exc}.{recovery}") from exc
