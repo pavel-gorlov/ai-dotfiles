@@ -1614,11 +1614,13 @@ def _refresh_domain_targets(
             packages = list(scope.packages)
             preflight_codex_pairs(parse_elements(packages), layout, catalog)
             fragments = settings_merge.collect_domain_fragments(packages, catalog)
+            contributions = [(path.parent.name, path) for path in fragments]
             codex_config.config_state(
                 layout.codex_dir,
-                [(path.parent.name, path) for path in fragments],
+                contributions,
                 collect_mcp_fragments(packages, catalog),
             )
+            codex_hooks.preflight_codex_hooks(layout.codex_dir, contributions)
         if pi_plans and "claude" in scope.targets:
             fragments = settings_merge.collect_domain_fragments(
                 list(scope.packages), catalog

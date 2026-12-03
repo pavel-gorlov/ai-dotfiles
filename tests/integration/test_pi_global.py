@@ -340,7 +340,7 @@ def test_pi_preflight_precedes_every_mixed_write(scope: Scope, command: str) -> 
     assert not (scope.profile / OWNERSHIP).exists()
 
 
-@pytest.mark.parametrize("collision", ["skill", "config"])
+@pytest.mark.parametrize("collision", ["skill", "config", "hooks"])
 def test_legacy_preflight_blocks_mixed_pi_publication(
     scope: Scope, collision: str
 ) -> None:
@@ -353,15 +353,37 @@ def test_legacy_preflight_blocks_mixed_pi_publication(
         foreign = scope.codex / "skills" / "leaf"
         foreign.mkdir(parents=True)
         (foreign / "SKILL.md").write_text("user-owned")
-    else:
+    elif collision == "config":
         scope.codex.mkdir()
         (scope.codex / "config.toml").write_text("[invalid\n")
+    else:
+        scope.codex.mkdir()
+        (scope.codex / "hooks.json").write_text("{invalid\n")
     legacy = _legacy(scope)
-    expected_error = "Codex" if collision == "skill" else "Invalid TOML"
-    assert expected_error in invoke("install", "-g", expected=1).output
+    expected_error = {"skill": "Codex", "config": "Invalid TOML", "hooks": "hooks.json"}
+    assert expected_error[collision] in invoke("install", "-g", expected=1).output
     assert scope.manifest.read_bytes() == before
     assert not scope.profile.exists()
     assert _legacy(scope) == legacy
+
+
+@pytest.mark.parametrize("command", ["add", "remove"])
+def test_mixed_package_changes_preflight_existing_codex_hooks(
+    scope: Scope, command: str
+) -> None:
+    make_skill(scope.catalog / "skills" / "new")
+    before = _write(scope.manifest, targets=["pi", "codex"], packages=["skill:fixture"])
+    invoke("install", "-g")
+    (scope.codex / "hooks.json").write_text("{invalid\n")
+    before_pi = _tree(scope.profile)
+    before_legacy = _legacy(scope)
+
+    package = "skill:new" if command == "add" else "skill:fixture"
+    output = invoke(command, "-g", package, expected=1).output
+    assert "Invalid JSON" in output and "hooks.json" in output
+    assert scope.manifest.read_bytes() == before
+    assert _tree(scope.profile) == before_pi
+    assert _legacy(scope) == before_legacy
 
 
 @pytest.mark.parametrize("mixed", [False, True], ids=["pi-only", "mixed"])
