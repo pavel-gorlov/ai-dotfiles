@@ -431,7 +431,9 @@ def test_mixed_package_changes_preflight_claude_settings_ownership(
     scope: Scope, command: str
 ) -> None:
     make_skill(scope.catalog / "skills" / "new")
-    before = _write(scope.manifest, targets=["pi", "claude"], packages=["skill:fixture"])
+    before = _write(
+        scope.manifest, targets=["pi", "claude"], packages=["skill:fixture"]
+    )
     invoke("install", "-g")
     ledger = scope.claude / ".ai-dotfiles-settings-ownership.json"
     ledger.write_text("{invalid\n")
@@ -647,11 +649,13 @@ def test_transitive_global_domain_member_updates_only_pi(
 
 
 @pytest.mark.parametrize("project_selected", [False, True])
+@pytest.mark.parametrize("global_package", ["@unrelated", "bad-specifier"])
 def test_domain_mutation_skips_unrelated_invalid_global_pi_scope(
     scope: Scope,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     project_selected: bool,
+    global_package: str,
 ) -> None:
     domain = _domain(scope.catalog, "edited")
     _domain(scope.catalog, "unrelated", "@missing")
@@ -660,7 +664,7 @@ def test_domain_mutation_skips_unrelated_invalid_global_pi_scope(
     monkeypatch.chdir(project)
     if project_selected:
         write_project(project, ["pi"], ["@edited"])
-    before = _write(scope.manifest, targets=["pi"], packages=["@unrelated"])
+    before = _write(scope.manifest, targets=["pi"], packages=[global_package])
 
     invoke("domain", "add", "edited", "skill", "member")
     source = domain / "skills" / "member"
@@ -672,6 +676,23 @@ def test_domain_mutation_skips_unrelated_invalid_global_pi_scope(
     assert not project_skill.is_symlink()
     assert scope.manifest.read_bytes() == before
     assert not scope.profile.exists()
+
+
+@pytest.mark.parametrize("selected", ["@edited", "@parent"])
+def test_domain_mutation_checks_malformed_packages_when_global_pi_is_affected(
+    scope: Scope, selected: str
+) -> None:
+    domain = _domain(scope.catalog, "edited")
+    _domain(scope.catalog, "parent", "@edited")
+    before = _write(
+        scope.manifest, targets=["pi"], packages=["bad-specifier", selected]
+    )
+
+    result = invoke("domain", "add", "edited", "skill", "member", expected=1)
+    assert "Invalid element specifier" in result.output
+    assert not (domain / "skills" / "member").exists()
+    assert not scope.profile.exists()
+    assert scope.manifest.read_bytes() == before
 
 
 def test_domain_preflights_project_before_global_publication(

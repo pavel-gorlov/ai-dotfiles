@@ -1419,7 +1419,13 @@ class DomainCatalogMutation:
 
 def _domain_is_reachable(catalog: Path, packages: list[str], specifier: str) -> bool:
     """Find an affected domain before validating that scope's full selection."""
-    pending = parse_elements(packages)
+    pending = []
+    for package in packages:
+        try:
+            pending.append(parse_element(package))
+        except ElementError:
+            # The full manifest is checked only if a valid path reaches this domain.
+            continue
     seen: set[str] = set()
     while pending:
         element = pending.pop()
