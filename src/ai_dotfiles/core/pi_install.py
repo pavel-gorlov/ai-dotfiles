@@ -1047,6 +1047,10 @@ def _plan_directory(directory: Path) -> _DirectoryPlan:
     absent: list[Path] = []
     anchor = directory
     while (stamp := _lstat(anchor)) is None:
+        if anchor == anchor.parent:
+            raise ConfigError(
+                f"Pi filesystem root is unavailable for {directory}: {anchor}"
+            )
         absent.append(anchor)
         anchor = anchor.parent
     _real_dir(anchor, stamp)

@@ -104,6 +104,24 @@ def _enable(packages: list[str], catalog: Path) -> pi_install.PiPlan:
     return plan
 
 
+def test_missing_filesystem_root_stops_directory_preflight(
+    scope: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, _, _ = scope
+    filesystem_root = Path(home.anchor)
+    missing = filesystem_root / "missing" / "profile"
+    checked: list[Path] = []
+
+    def missing_lstat(path: Path) -> None:
+        assert path not in checked
+        checked.append(path)
+
+    monkeypatch.setattr(pi_install, "_lstat", missing_lstat)
+    with pytest.raises(ConfigError, match="filesystem root is unavailable"):
+        pi_install._plan_directory(missing)
+    assert checked == [missing, missing.parent, filesystem_root]
+
+
 def _hook_domain(catalog: Path) -> None:
     domain = catalog / "gitflow"
     hooks = domain / "hooks"
