@@ -76,6 +76,7 @@ from ai_dotfiles.core.pi_install import (
     pi_global_applicable,
     plan_pi_global,
     plan_pi_project,
+    publish_pi_global_manifest,
     read_pi_global_manifest,
 )
 from ai_dotfiles.core.runtime import (
@@ -469,7 +470,7 @@ def _install_global(
     if pi_plan is not None:
         _report_added_deps(missing)
         if missing and pi_plan.has_legacy_target:
-            manifest.add_packages(manifest_path, missing)
+            publish_pi_global_manifest(pi_plan)
     elif strict and snapshot is None:
         manifest.add_packages(manifest_path, packages)
     if "claude" in targets:

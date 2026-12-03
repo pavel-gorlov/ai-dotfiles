@@ -118,3 +118,7 @@ subtasks use them verbatim.
 - ai-t3g2w compatibility check found that an exact forced removal may already lack its catalog source. Preserve existing removal through the shared dependency traversal and test the absent-source case. No product fork.
 - ai-t3g2w verified on the scoped diff: 315 focused tests passed with zero skips. Global commands and domain mutations covered native Pi and existing targets. Ruff, Black, mypy and Git whitespace checks passed.
 - ai-g9kwt verified both CLI references, actual command help and the disposable native discovery example. Ninety targeted checks passed without skips.
+- PR #33 round one found gaps in forced dependency removal, scope selection,
+  Codex preflight, global MCP working directories and concurrent manifest edits.
+  Planning lesson: verify peer-target configuration and native process defaults
+  before publication, and exercise races at the file replacement boundary.
