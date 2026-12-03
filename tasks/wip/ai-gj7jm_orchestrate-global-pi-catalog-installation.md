@@ -122,3 +122,6 @@ subtasks use them verbatim.
   Codex preflight, global MCP working directories and concurrent manifest edits.
   Planning lesson: verify peer-target configuration and native process defaults
   before publication, and exercise races at the file replacement boundary.
+- PR #33 round two checked shared skill directories, Claude ownership,
+  unavailable filesystem roots, concurrent edits to retained profile files,
+  and malformed selectors in unaffected manifests.

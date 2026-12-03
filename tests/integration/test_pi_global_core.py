@@ -441,6 +441,48 @@ def test_malicious_destination_parent_is_refused(
     assert not manifest.exists()
 
 
+def test_unchanged_mcp_edit_rolls_back_a_global_package_update(
+    scope: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, catalog, manifest = scope
+    profile = pi_agent_dir()
+    fragment(catalog, "mcp", {"fixture": {"command": "original-mcp"}})
+    write_json(manifest, {"targets": ["pi"], "packages": ["@mcp"]})
+    current = read_pi_global_manifest()
+    initial = plan_pi_global(current.packages, catalog, current.targets)
+    assert initial is not None
+    apply_pi_global(initial)
+    ownership_before = (profile / OWNERSHIP).read_bytes()
+    packages = ["@mcp", *PACKAGES]
+    plan = plan_pi_global(
+        packages,
+        catalog,
+        current.targets,
+        manifest_update=PiGlobalManifestUpdate(current.raw, packages=packages),
+    )
+    assert plan is not None
+    assert all(change.path != MCP for change in plan.changes)
+
+    publish = pi_install._publish_new
+    mcp = profile / MCP
+    competing = b'{"mcpServers":{"fixture":{"command":"edited-mcp"}}}\n'
+
+    def publish_with_edit(source: Path, destination: Path, **fds: int | None) -> None:
+        if destination == manifest:
+            edited = mcp.with_suffix(".user-edit")
+            edited.write_bytes(competing)
+            edited.replace(mcp)
+        publish(source, destination, **fds)
+
+    monkeypatch.setattr(pi_install, "_publish_new", publish_with_edit)
+    with pytest.raises(LinkError, match="destination changed.*mcp.json"):
+        apply_pi_global(plan)
+    assert manifest.read_bytes() == current.raw
+    assert (profile / OWNERSHIP).read_bytes() == ownership_before
+    assert not (profile / SKILL).is_symlink()
+    assert mcp.read_bytes() == competing
+
+
 @pytest.mark.parametrize(
     "failure",
     [
