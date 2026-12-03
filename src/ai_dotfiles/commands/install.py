@@ -259,9 +259,8 @@ def _plan_effective_global_pi(
         [
             element.raw
             for element in resolve_transitive(
-                catalog, elements.parse_elements(packages), allow_missing=excluded
+                catalog, elements.parse_elements(packages), excluded=excluded
             )
-            if element.raw not in excluded
         ]
         if "pi" in snapshot.targets
         else []

@@ -283,8 +283,10 @@ def test_package_deltas_and_forced_dependency_removal(
     assert "None of these packages" in invoke("remove", "-g", "skill:base").output
 
 
+@pytest.mark.parametrize("base_absent", [False, True])
 def test_forced_dependency_removal_retires_owned_rows_after_source_loss(
     scope: Scope,
+    base_absent: bool,
 ) -> None:
     base = _domain(scope.catalog, "base")
     leaf = _domain(scope.catalog, "leaf", "@base")
@@ -294,7 +296,10 @@ def test_forced_dependency_removal_retires_owned_rows_after_source_loss(
     invoke("install", "-g")
     stale = scope.profile / "skills" / "base-member"
     assert stale.is_symlink()
-    shutil.rmtree(base)
+    if base_absent:
+        shutil.rmtree(base)
+    else:
+        _write(base / "domain.json", name="base", depends=["@base-only-missing"])
 
     _write(leaf / "domain.json", name="leaf", depends=["@base", "@unrelated"])
     before = scope.manifest.read_bytes()

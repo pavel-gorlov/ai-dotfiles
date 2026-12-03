@@ -110,7 +110,7 @@ def resolve_transitive(
     catalog: Path,
     roots: Iterable[Element],
     *,
-    allow_missing: Collection[str] = (),
+    excluded: Collection[str] = (),
 ) -> list[Element]:
     """Return ``roots`` plus all transitive dependencies in topological order.
 
@@ -120,8 +120,8 @@ def resolve_transitive(
 
     Raises :class:`DependencyCycleError` if a cycle is detected, or
     :class:`MissingDependencyError` if a referenced element is missing
-    from the catalog. ``allow_missing`` exempts exact specifiers being
-    forcibly removed so callers can retire their previously owned resources.
+    from the catalog. ``excluded`` cuts the exact edges being forcibly
+    removed. Dependencies reachable through other roots are still checked.
     """
     visited: dict[str, Element] = {}
     on_stack: set[str] = set()
@@ -136,8 +136,9 @@ def resolve_transitive(
         on_stack.add(node.raw)
         stack_path.append(node.raw)
         for dep in read_depends(catalog, node):
-            if dep.raw not in allow_missing:
-                _check_exists(catalog, dep, node)
+            if dep.raw in excluded:
+                continue
+            _check_exists(catalog, dep, node)
             visit(dep, stack_path)
         stack_path.pop()
         on_stack.discard(node.raw)
@@ -145,7 +146,8 @@ def resolve_transitive(
         order.append(node)
 
     for root in roots:
-        visit(root, [])
+        if root.raw not in excluded:
+            visit(root, [])
 
     return order
 
