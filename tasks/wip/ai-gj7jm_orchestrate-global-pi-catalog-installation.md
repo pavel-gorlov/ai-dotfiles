@@ -88,7 +88,7 @@ subtasks use them verbatim.
 
 ## Acceptance criteria
 
-- [ ] All source subtasks pass their named tests and are accepted with their corresponding commits.
+- [x] All source subtasks pass their named tests and are accepted with their corresponding commits.
 - [ ] Source PR passes review and CI, and its merge revision is recorded.
 - [ ] The actual global manifest adds Pi, the remaining values match the snapshot, and Pi global reconciliation is clean.
 - [ ] Pi 1.6.1 discovers the global cc-review bundle and the global hook bridge in the owner's effective profile.
@@ -117,3 +117,4 @@ subtasks use them verbatim.
 - Disposable rehearsal against a copy of the active package selection: explicit enable selected 25 skills and the hook extension, native Pi RPC registered cc-review, and explicit disable restored the original manifest selections while preserving native settings.
 - ai-t3g2w compatibility check found that an exact forced removal may already lack its catalog source. Preserve existing removal through the shared dependency traversal and test the absent-source case. No product fork.
 - ai-t3g2w verified on the scoped diff: 315 focused tests passed with zero skips. Global commands and domain mutations covered native Pi and existing targets. Ruff, Black, mypy and Git whitespace checks passed.
+- ai-g9kwt verified both CLI references, actual command help and the disposable native discovery example. Ninety targeted checks passed without skips.

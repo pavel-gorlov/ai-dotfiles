@@ -7,8 +7,8 @@ Keep a small `ai-dotfiles.json` in each project, `install` on a new machine, and
 full `.claude/` tree (skills, agents, rules, hooks, settings) is restored from a
 single catalog stored under `~/.ai-dotfiles/`.
 
-Use one catalog for `"claude"`, `"codex"` and `"dsh"` in either manifest.
-Projects can also select `"pi"`. See [Multi-target support](#multi-target-support).
+Use one catalog for `"claude"`, `"codex"`, `"dsh"` and `"pi"` in either
+manifest. See [Multi-target support](#multi-target-support).
 
 ## Install
 
@@ -82,11 +82,13 @@ cd ~/projects/my-api
 ai-dotfiles install
 ```
 
-For a new Pi project, use the [Pi quick start](#pi-project-installation).
+Use [Pi global installation](#pi-global-installation) for your user profile
+or [Pi project installation](#pi-project-installation) for one project.
 
 ## How It Works
 
-- **Manifest** — `ai-dotfiles.json` lists the packages a project uses.
+- **Manifest** — `ai-dotfiles.json` selects project packages and targets.
+  `global.json` selects user-scope packages and targets.
 - **Storage** — `~/.ai-dotfiles/` holds the shared `catalog/` (skills, agents,
   rules, hooks, domains) plus `global/` (files linked into `~/.claude/`).
 - **Symlinks** — `install` / `add` create symlinks from the project's
@@ -110,13 +112,15 @@ For a new Pi project, use the [Pi quick start](#pi-project-installation).
   to Codex's lifecycle-hook harness and emitted to `.codex/hooks.json`.
   Global Codex outputs use `$CODEX_HOME` (default `~/.codex`). Adding `"dsh"`
   produces native skills and owned configuration for managed DeepSeek Harness
-  launch. Adding `"pi"` installs native project resources for Pi. See the
-  [DSH guide](docs/dsh-target.md) and [Pi project installation](#pi-project-installation).
+  launch. Adding `"pi"` installs native Pi resources in the project or
+  user profile. See the [DSH guide](docs/dsh-target.md),
+  [Pi global installation](#pi-global-installation) and
+  [Pi project installation](#pi-project-installation).
 - **Local elements & migration** — a project's own hand-authored `.claude/`
   skills/agents/rules (not from the catalog) are carried to Codex by
   `ai-dotfiles migrate` (default Codex) or `migrate --to dsh`.
-  `ai-dotfiles reconcile [-g] [--check]` refreshes Codex and DSH resources
-  in either scope and Pi resources in project scope. Migration remains
+  `ai-dotfiles reconcile [-g] [--check]` refreshes Codex, DSH and Pi
+  resources in either scope. Migration remains
   project-only. See [Migrating local elements](#migrating-local-elements-to-codex).
 - **Drift detection** — every generated Codex file carries a
   `# managed-by: ai-dotfiles` + `# source-sha256: <hex>` header. The hash is
@@ -132,9 +136,10 @@ For a new Pi project, use the [Pi quick start](#pi-project-installation).
   concat-deduped with domain entries; hooks concat per event); ownership
   of what ai-dotfiles wrote is tracked so `remove` cleans up only its
   own additions.
-- **MCP servers** — domains may also ship `mcp.fragment.json` to declare
-  MCP servers; they are merged into `<project>/.mcp.json` on `ai-dotfiles
-  add` with `mcp__<server>__*` permissions auto-wired into `settings.json`.
+- **MCP servers** — domains may ship `mcp.fragment.json` to declare MCP
+  servers. For Claude Code, the CLI merges them into `<project>/.mcp.json`
+  and adds `mcp__<server>__*` permissions to `settings.json`. Codex, DSH
+  and Pi use their native MCP configuration.
 - **Gitignore sync** — the CLI keeps a managed block inside
   `<project>/.gitignore` listing every vendored symlink under `.claude/`,
   so per-machine paths never land in git history. Opt out with
@@ -143,27 +148,27 @@ For a new Pi project, use the [Pi quick start](#pi-project-installation).
 ## Multi-target support
 
 Set `targets` in `ai-dotfiles.json` or `global.json` to render the catalog for
-the selected CLIs (absent → `["claude"]`). The example below uses the targets
-available in both scopes. Add `"pi"` only in `ai-dotfiles.json`.
+the selected CLIs (absent → `["claude"]`). All four targets are available
+in both scopes.
 
 ```json
 {
   "packages": ["@gitflow"],
-  "targets": ["claude", "codex", "dsh"]
+  "targets": ["claude", "codex", "dsh", "pi"]
 }
 ```
 
 `ai-dotfiles install` uses these formats for the resources in selected packages:
 
-| Catalog element | Claude Code | Codex CLI | DSH |
-|-----------------|-------------|-----------|-----|
-| `commit` skill from `@gitflow` | `.claude/skills/commit/` → symlink/copy | `.agents/skills/commit/` — generated `SKILL.md` + copied support | `.dsh/skills/commit/` — whole native bundle, link/copy |
-| `agent:reviewer` | `.claude/agents/reviewer.md` → symlink/copy | `.codex/agents/reviewer.toml` | Named stock child tool `ai_dotfiles_agent_reviewer` |
-| Rules | `.claude/rules/<name>.md` | [Codex rule classes](#codex-rule-support) | Shared always-on blocks or DSH-only literal sections; path gaps reported |
-| Command hooks | `.claude/settings.json` | `.codex/hooks.json` (twin events; `if` dropped) | Combined owned `hooks.json`, seven native events |
-| `settings.fragment.json` | Deep merge | Managed config, hooks and bounded exec rules | Supported env + exact whole-tool deny/ask; other fields reported |
-| `mcp.fragment.json` | Project `.mcp.json` | `[mcp_servers]` in `config.toml` | Native stdio/Streamable HTTP client rows |
-| `dsh.fragment.json` | Not consumed | Not consumed | Native JSON patch array; whole `config` replacement |
+| Catalog element | Claude Code | Codex CLI | DSH | Pi |
+|-----------------|-------------|-----------|-----|----|
+| `commit` skill from `@gitflow` | `.claude/skills/commit/` → symlink/copy | `.agents/skills/commit/` — generated `SKILL.md` + copied support | `.dsh/skills/commit/` — whole native bundle, link/copy | `skills/commit/` — whole bundle symlink |
+| `agent:reviewer` | `.claude/agents/reviewer.md` → symlink/copy | `.codex/agents/reviewer.toml` | Named stock child tool `ai_dotfiles_agent_reviewer` | Skipped |
+| Rules | `.claude/rules/<name>.md` | [Codex rule classes](#codex-rule-support) | Shared always-on blocks or DSH-only literal sections; path gaps reported | Skipped |
+| Command hooks | `.claude/settings.json` | `.codex/hooks.json` (twin events; `if` dropped) | Combined owned `hooks.json`, seven native events | `extensions/ai-dotfiles-hooks.js` for supported hooks |
+| `settings.fragment.json` | Deep merge | Managed config, hooks and bounded exec rules | Supported env + exact whole-tool deny/ask; other fields reported | Supported hooks |
+| `mcp.fragment.json` | Project `.mcp.json` | `[mcp_servers]` in `config.toml` | Native stdio/Streamable HTTP client rows | `mcp.json` with stdio or Streamable HTTP entries |
+| `dsh.fragment.json` | Not consumed | Not consumed | Native JSON patch array; whole `config` replacement | Not consumed |
 
 Every generated Codex file carries `# managed-by: ai-dotfiles` and
 `# source-sha256: <hex>` (hash of the source catalog file). `ai-dotfiles status`
@@ -187,7 +192,8 @@ format; the Claude target does not use DSH's syntax validator.
 `global.json` targets: Codex uses `$CODEX_HOME`, DSH uses `$DSH_HOME` (default
 `~/.dsh`). Global native DSH skills live in `$DSH_HOME/skills`; owned composition
 and resources live under `$DSH_HOME/ai-dotfiles`. Shared user instructions use
-marker blocks in `$DSH_HOME/AGENTS.md`.
+marker blocks in `$DSH_HOME/AGENTS.md`. Pi uses the native user profile
+described in [Pi global installation](#pi-global-installation).
 
 ### DeepSeek Harness activation
 
@@ -223,6 +229,80 @@ switching is not hard isolation.
 
 Read the [DSH guide](docs/dsh-target.md) for paths, native fragment examples,
 permissions, all hook/MCP/rule limits, source ownership and reconciliation.
+
+### Pi global installation
+
+With global storage initialized and Pi installed, enable the target for the
+packages already selected in `global.json`. This workflow was verified with
+Pi 1.6.1.
+
+```bash
+ai-dotfiles install -g --enable-target pi
+ai-dotfiles status -g
+ai-dotfiles reconcile -g --check
+```
+
+With `cc-review` selected globally and GitHub CLI authenticated, run `pi`
+from a checkout of the GitHub repository you want to review. Enter
+`/skill:cc-review 123` in Pi. The numeric argument refers to PR #123 in that
+repository. If the catalog contains the skill and you still need to select
+it, run `ai-dotfiles add -g skill:cc-review`.
+
+The enable and disable flags require `-g` and are mutually exclusive.
+Enable adds `"pi"` once and retains Claude when `targets` was implicit.
+It resolves dependencies for Pi while preserving the package list.
+Add `--strict-deps` to refuse missing manifest dependencies before writing.
+An ordinary `ai-dotfiles install -g` refreshes all selected targets and
+records missing dependencies by default. Use `add -g` and `remove -g` to
+change the package selection, and `reconcile -g` to repair drift. Changes to
+members of installed domains also refresh the affected scopes.
+
+The profile is `$PI_CODING_AGENT_DIR` when set, otherwise `~/.pi/agent`.
+Use the same profile when installing and starting Pi.
+
+| Profile path | What ai-dotfiles manages |
+|--------------|--------------------------|
+| `skills/<name>/` | Symlinks to complete catalog skill bundles |
+| `extensions/ai-dotfiles-hooks.js` | The bridge for supported `@gitflow` and `@taskmanager` hooks |
+| `mcp.json` | Selected domains' stdio and Streamable HTTP server entries |
+| `.ai-dotfiles-ownership.json` | The inventory used to refresh and retire these resources |
+
+Run `ai-dotfiles install -g --disable-target pi` to remove the selector and
+retire the owned entries in this profile. It also cleans up owned leftovers
+if the selector is already absent. User resources and project resources are
+preserved. Keep the profile separate from project `.pi/` directories.
+If a late Pi write fails after another target committed the package
+selection, correct the reported problem and rerun `ai-dotfiles install -g`.
+If a domain member change fails after an earlier scope was refreshed, the
+CLI restores the catalog source state and prints the repair commands for the
+affected scopes.
+
+Pi discovers the global skills and MCP without project trust. For skills,
+Pi loads one copy when both scopes link to the same bundle. For equal names
+pointing to different bundles, the trusted project skill wins and Pi reports
+a collision. If a skill command or extension is missing after the disk
+checks pass, check Pi's resource filters and `enableSkillCommands` setting.
+[Pi profile paths](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/docs/configuration.md#agent-directory),
+[skill discovery](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/src/core/skills.ts#L180-L245),
+[resource settings](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/docs/settings.md#resources)
+
+The managed hooks in both scopes run only in trusted project sessions.
+When both current bridges load, an overlapping handler runs once per event,
+with the project bridge taking precedence. If a filter excludes the current
+project bridge, the global bridge runs the handler. For a v1 project bridge
+verified against its generated code and ownership digest, the global bridge
+defers its matching IDs even when Pi filters out that project extension.
+Run project `ai-dotfiles install` to refresh an owned v1 bridge. Foreign or
+modified project extensions follow Pi's native loading independently.
+[Pi project trust](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/docs/security.md#understand-project-trust)
+
+For MCP, a trusted project's full entry with the same name replaces the
+profile entry. An override-only entry inherits the profile server and can
+change settings such as `enabled`. If different names normalize to the same
+namespace, Pi keeps the global entry and reports the conflict. With MCP
+enabled, run `pi mcp list --json` to check the expected server's `scope`,
+connection `state` and any reported `errors`.
+[Pi MCP configuration](https://raw.githubusercontent.com/earendil-works/pi/v1.6.1/packages/coding-agent/docs/mcp.md)
 
 ### Pi project installation
 
@@ -270,7 +350,7 @@ Start `pi` from the project root and review the native trust prompt. Use
 resources for one run; `pi --no-approve` skips them for one run. The provider IDs
 `openai-codex`, `deepseek`, `zai` and `kimi-coding` were checked in an isolated
 Pi profile. Configure and authenticate the model you intend to use in Pi.
-[Pi project trust](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md#understand-project-trust)
+[Pi project trust](https://github.com/earendil-works/pi/blob/v1.6.1/packages/coding-agent/docs/security.md#understand-project-trust)
 
 If `tm` or `pr-loop` is missing inside Pi, add the storage `bin/` directory
 (default `~/.ai-dotfiles/bin`) to the launching shell's `PATH` and restart Pi.
@@ -514,12 +594,14 @@ Run `ai-dotfiles <command> --help` for full options.
 | `remove [-g] [--force] [--strict] PACKAGES...` | Remove packages and retire their owned target outputs |
 | `install [--prune] [--strict-deps] [--strict]` | Refresh selected project targets; prune proven owned stale outputs |
 | `install -g [--prune] [--strict-deps] [--strict]` | Refresh selected global targets |
+| `install -g --enable-target pi [--strict-deps]` | Select Pi globally and publish its owned profile resources |
+| `install -g --disable-target pi` | Drop the global Pi selector and retire its owned profile resources |
 | `list`                           | List installed packages (project) |
 | `list -g`                        | List installed packages (global) |
 | `list --available`               | List everything available in the catalog |
 | `status [-g]`                    | Show target health/drift, settings and project-local classifications |
 | `migrate [--to codex\|dsh] [--dry-run] [--strict]` | Carry project-local `.claude/` elements; default Codex, `--strict` requires DSH, no global mode |
-| `reconcile [-g] [--check] [--strict]` | Refresh Codex/DSH and project Pi resources, including retirement. `--check` writes nothing |
+| `reconcile [-g] [--check] [--strict]` | Refresh Codex, DSH and Pi resources in the selected scope, including retirement. `--check` writes nothing |
 | `dsh launch [--strict] --profile NAME [--patch PATH ...] [APP_ARGS...]` | Audited launch of an existing official RC2 profile; NAME shorthand also accepted |
 | `update`                         | Refresh CLI-managed files inside storage (today: the built-in `ai-dotfiles` skill) |
 | `pull [--rebase]`                 | Update the catalog storage repo; run install afterwards |
@@ -713,7 +795,7 @@ with the install URL. Vendors without a `search` capability (e.g.
 │   ├── agents/<name>.md    # standalone agents
 │   └── rules/<name>.md     # standalone rules
 ├── global/                 # files symlinked into ~/.claude/
-└── global.json             # manifest for ~/.claude/
+└── global.json             # manifest for selected user-scope targets
 ```
 
 ## Configuration
@@ -729,6 +811,7 @@ with the install URL. Vendors without a `search` capability (e.g.
 | Codex user root  | `$CODEX_HOME` (default `~/.codex`) |
 | DSH user root    | `$DSH_HOME` (default `~/.dsh`) |
 | DSH project root | `<manifest-root>/.dsh/` |
+| Pi user root     | `$PI_CODING_AGENT_DIR` (default `~/.pi/agent`) |
 | Pi project root  | `<manifest-root>/.pi/` |
 
 Set `AI_DOTFILES_HOME` to relocate the storage root (useful for testing or
