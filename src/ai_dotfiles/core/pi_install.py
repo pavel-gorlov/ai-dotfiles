@@ -1825,6 +1825,7 @@ def _apply_pi_global(
         (profile, PiFileChange(prefix / change.path, change.before, change.after))
         for change in plan.changes
     ]
+    changed = {change.path for change in plan.changes}
     if update_manifest:
         writes.append(
             (
@@ -1835,6 +1836,18 @@ def _apply_pi_global(
 
     def validate() -> None:
         _assert_global_paths(plan, paths)
+        for path, expected in plan.leaves.items():
+            if path in changed:
+                continue
+            relative = prefix / path
+            profile.assert_parents(relative)
+            parent = (
+                profile.pin_parent(relative, locks, create=False)
+                if profile.parents[relative.parent] is not None
+                else None
+            )
+            _assert_leaf(profile.path, relative, expected, parent=parent)
+            profile.assert_parents(relative)
         if not update_manifest:
             storage.assert_parents(relative_manifest)
             _assert_leaf(
