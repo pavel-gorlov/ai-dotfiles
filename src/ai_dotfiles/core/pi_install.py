@@ -1833,6 +1833,31 @@ def _apply_pi_global(
     )
 
 
+def publish_pi_global_manifest(plan: PiPlan) -> None:
+    """Commit a mixed-target manifest update before the legacy targets write."""
+    paths = plan.global_paths
+    if paths is None:
+        raise ConfigError("Expected a Pi user profile plan")
+    if plan.updated_manifest is None:
+        return
+    try:
+        with ExitStack() as locks:
+            _assert_global_paths(plan, paths)
+            _, storage = _global_write_roots(plan, paths, locks)
+            change = PiFileChange(
+                paths.manifest_path.relative_to(storage.path),
+                plan.initial_manifest,
+                plan.updated_manifest,
+            )
+            _publish_transaction(
+                [(storage, change)],
+                beside_destination=True,
+                validate=lambda: _assert_global_paths(plan, paths),
+            )
+    except (AiDotfilesError, OSError, RuntimeError) as exc:
+        raise LinkError(f"Pi manifest update failed: {exc}") from exc
+
+
 def apply_pi_global(
     plan: PiPlan, *, manifest_mode: Literal["guarded", "legacy"] = "guarded"
 ) -> PiReport:

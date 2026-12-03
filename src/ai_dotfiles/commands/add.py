@@ -83,6 +83,7 @@ from ai_dotfiles.core.pi_install import (
     apply_pi_global,
     apply_pi_project,
     plan_pi_project,
+    publish_pi_global_manifest,
 )
 from ai_dotfiles.core.settings_merge import (
     assemble_settings,
@@ -350,9 +351,11 @@ def add(
             if global_pi_plan is not None and defer_manifest
             else None
         )
+        if global_pi_plan is not None and not defer_manifest:
+            publish_pi_global_manifest(global_pi_plan)
         added = (
             new_items
-            if defer_manifest
+            if defer_manifest or global_pi_plan is not None
             else manifest.add_packages(manifest_path, raw_items)
         )
         added_set = set(added)

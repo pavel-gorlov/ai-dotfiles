@@ -65,6 +65,7 @@ from ai_dotfiles.core.pi_install import (
     apply_pi_global,
     apply_pi_project,
     plan_pi_project,
+    publish_pi_global_manifest,
 )
 from ai_dotfiles.core.runtime import tear_down_domain_runtime
 from ai_dotfiles.core.settings_merge import (
@@ -455,8 +456,7 @@ def remove(
             if defer_manifest:
                 pi_report = apply_pi_global(global_pi_plan)
             else:
-                removed = manifest.remove_packages(manifest_path, raw_items)
-                all_packages = manifest.get_packages(manifest_path)
+                publish_pi_global_manifest(global_pi_plan)
             ui.info(f"Removed from {manifest_name}:")
 
         removed_set = set(removed)

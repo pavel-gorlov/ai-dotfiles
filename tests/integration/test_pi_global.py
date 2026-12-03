@@ -315,6 +315,46 @@ def test_forced_dependency_removal_retires_owned_rows_after_source_loss(
 
 
 @pytest.mark.parametrize("command", ["install", "add", "remove"])
+def test_mixed_manifest_publication_preserves_a_concurrent_user_edit(
+    scope: Scope, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    make_skill(scope.catalog / "skills" / "base")
+    make_skill(scope.catalog / "skills" / "leaf", depends="depends: [skill:base]\n")
+    args = () if command == "install" else ("skill:fixture",)
+    if command == "install":
+        packages = ["skill:leaf"]
+    elif command == "add":
+        packages = []
+    else:
+        packages = ["skill:fixture"]
+    _write(scope.manifest, targets=["pi", "claude"], packages=packages)
+    invoke("install", "-g", "--enable-target", "pi")
+    previous_pi = _tree(scope.profile)
+    previous_legacy = _legacy(scope)
+    competing = (
+        json.dumps(
+            {"targets": ["pi", "claude"], "packages": packages, "user_edit": True}
+        )
+        + "\n"
+    ).encode()
+    move_leaf = pi_install._move_leaf
+
+    def competing_capture(
+        source: Path, destination: Path, **handles: int | None
+    ) -> None:
+        if source == scope.manifest and destination.suffix == ".old":
+            source.write_bytes(competing)
+        move_leaf(source, destination, **handles)
+
+    monkeypatch.setattr(pi_install, "_move_leaf", competing_capture)
+    output = invoke(command, "-g", *args, expected=1).output
+    assert "Pi manifest update failed" in output and "changed at publication" in output
+    assert scope.manifest.read_bytes() == competing
+    assert _tree(scope.profile) == previous_pi
+    assert _legacy(scope) == previous_legacy
+
+
+@pytest.mark.parametrize("command", ["install", "add", "remove"])
 def test_pi_preflight_precedes_every_mixed_write(scope: Scope, command: str) -> None:
     make_skill(scope.catalog / "skills" / "second")
     packages = (
