@@ -19,6 +19,7 @@ import click
 
 from ai_dotfiles import ui
 from ai_dotfiles.commands._dsh_report import print_dsh_diagnostics
+from ai_dotfiles.commands.install import _plan_effective_global_pi, _read_global_targets
 from ai_dotfiles.core import (
     codex_config,
     codex_global,
@@ -579,7 +580,15 @@ def _run_status(is_global: bool) -> None:
     ui.info(f"ai-dotfiles status ({label})")
     ui.info("")
 
-    packages = manifest.get_packages(manifest_path)
+    if is_global:
+        targets, snapshot = _read_global_targets(manifest_path)
+    else:
+        targets, snapshot = manifest.get_targets(manifest_path), None
+    packages = (
+        list(snapshot.packages)
+        if snapshot is not None
+        else manifest.get_packages(manifest_path)
+    )
     if not packages:
         ui.info("  No packages installed.")
 
@@ -592,10 +601,6 @@ def _run_status(is_global: bool) -> None:
         ui.error(str(exc))
         raise SystemExit(exc.exit_code) from exc
 
-    # Both scopes honour the manifest's `targets` (the global Codex target
-    # superseded ADR ai-1-3's project-only restriction); the global scope
-    # is always symlink-mode.
-    targets = manifest.get_targets(manifest_path)
     link_mode = "symlink" if is_global else manifest.get_link_mode(manifest_path)
     copy_mode = link_mode == "copy"
 
@@ -638,12 +643,14 @@ def _run_status(is_global: bool) -> None:
         link_mode,
     )
 
-    pi_plan = plan_pi_project(
-        None if is_global else manifest_path.parent, packages, catalog, targets
+    pi_plan = (
+        _plan_effective_global_pi(snapshot, packages, catalog)
+        if is_global
+        else plan_pi_project(manifest_path.parent, packages, catalog, targets)
     )
     if pi_plan is not None:
         ui.info("")
-        ui.info("  Pi target")
+        ui.info("  Pi target (global)" if is_global else "  Pi target")
         for label in pi_plan.report.drift:
             ui.info(f"    {_BROKEN} {label}")
         for skipped in pi_plan.report.skipped:

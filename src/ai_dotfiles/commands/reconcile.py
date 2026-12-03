@@ -14,7 +14,13 @@ import click
 
 from ai_dotfiles import ui
 from ai_dotfiles.commands._dsh_report import print_dsh_diagnostics
-from ai_dotfiles.commands.install import _maybe_sync_gitignore, _report_pi_result
+from ai_dotfiles.commands.install import (
+    _maybe_sync_gitignore,
+    _plan_effective_global_pi,
+    _preflight_codex_config,
+    _read_global_targets,
+    _report_pi_result,
+)
 from ai_dotfiles.core import codex_reconcile, manifest, paths
 from ai_dotfiles.core.catalog_admission import preflight_codex_pairs
 from ai_dotfiles.core.codex_layout import global_layout, project_layout
@@ -26,7 +32,12 @@ from ai_dotfiles.core.dsh_reconcile import (
 )
 from ai_dotfiles.core.elements import parse_elements
 from ai_dotfiles.core.errors import AiDotfilesError, ConfigError
-from ai_dotfiles.core.pi_install import apply_pi_project, plan_pi_project
+from ai_dotfiles.core.pi_install import (
+    PiReport,
+    apply_pi_global,
+    apply_pi_project,
+    plan_pi_project,
+)
 
 
 @click.command("reconcile")
@@ -41,8 +52,7 @@ from ai_dotfiles.core.pi_install import apply_pi_project, plan_pi_project
     "--global",
     "is_global",
     is_flag=True,
-    help="Reconcile global Codex/DSH artefacts in $CODEX_HOME/$DSH_HOME "
-    "instead of project artefacts.",
+    help="Reconcile global Codex, DSH and Pi artefacts instead of project artefacts.",
 )
 @click.option(
     "--strict",
@@ -105,16 +115,7 @@ def _run_reconcile(*, check: bool, strict: bool = False) -> None:
     issues += _print_report(report)
     if pi_plan is not None:
         if check:
-            for skipped in pi_plan.report.skipped:
-                ui.warn(f"  [SKIPPED] Pi {skipped}")
-            if pi_plan.report.drift:
-                ui.info("Pi drift detected:")
-                for label in pi_plan.report.drift:
-                    ui.info(f"  - {label}")
-                ui.info("Run 'ai-dotfiles reconcile' to update Pi resources.")
-                issues += len(pi_plan.report.drift)
-            else:
-                ui.info("Pi artefacts up to date.")
+            issues += _print_pi_check(pi_plan.report)
         else:
             _report_pi_result(apply_pi_project(pi_plan))
             _maybe_sync_gitignore(
@@ -129,18 +130,25 @@ def _run_reconcile(*, check: bool, strict: bool = False) -> None:
 
 def _run_reconcile_global(*, check: bool, strict: bool = False) -> None:
     manifest_path = paths.global_manifest_path()
-    targets = manifest.get_targets(manifest_path)
-    packages = manifest.get_packages(manifest_path)
+    targets, snapshot = _read_global_targets(manifest_path)
+    packages = (
+        list(snapshot.packages)
+        if snapshot is not None
+        else manifest.get_packages(manifest_path)
+    )
+    catalog = paths.catalog_dir()
+    pi_plan = _plan_effective_global_pi(snapshot, packages, catalog)
     if "codex" in targets:
+        layout = global_layout()
         preflight_codex_pairs(
             parse_elements(packages),
-            global_layout(),
-            paths.catalog_dir(),
+            layout,
+            catalog,
             strict=strict,
         )
-    dsh_plan = plan_dsh_full_lifecycle(
-        None, packages, paths.catalog_dir(), targets, strict=strict
-    )
+        if pi_plan is not None and not check:
+            _preflight_codex_config(packages, layout, catalog)
+    dsh_plan = plan_dsh_full_lifecycle(None, packages, catalog, targets, strict=strict)
     issues = (
         _print_report(
             apply_dsh_reconciliation(dsh_plan, check_only=check, strict=strict),
@@ -150,18 +158,37 @@ def _run_reconcile_global(*, check: bool, strict: bool = False) -> None:
         if dsh_plan is not None
         else 0
     )
-    if "codex" not in targets:
+    if "codex" in targets:
+        report = codex_reconcile.reconcile_codex_global(
+            packages, catalog, check_only=check, strict=strict
+        )
+        issues += _print_report(report, fix_cmd="ai-dotfiles reconcile -g")
+    elif pi_plan is None:
         ui.info(
             "Codex is not a global target — nothing to reconcile. "
             '(Add "codex" to "targets" in global.json to opt in.)'
         )
-    else:
-        report = codex_reconcile.reconcile_codex_global(
-            packages, paths.catalog_dir(), check_only=check, strict=strict
-        )
-        issues += _print_report(report, fix_cmd="ai-dotfiles reconcile -g")
+    if pi_plan is not None:
+        if check:
+            issues += _print_pi_check(pi_plan.report, global_scope=True)
+        else:
+            _report_pi_result(apply_pi_global(pi_plan))
     if issues:
         raise SystemExit(1)
+
+
+def _print_pi_check(report: PiReport, *, global_scope: bool = False) -> int:
+    for skipped in report.skipped:
+        ui.warn(f"  [SKIPPED] Pi {skipped}")
+    if not report.drift:
+        ui.info("Pi artefacts up to date.")
+        return 0
+    ui.info("Pi drift detected:")
+    for label in report.drift:
+        ui.info(f"  - {label}")
+    command = "ai-dotfiles reconcile -g" if global_scope else "ai-dotfiles reconcile"
+    ui.info(f"Run '{command}' to update Pi resources.")
+    return len(report.drift)
 
 
 def _print_report(

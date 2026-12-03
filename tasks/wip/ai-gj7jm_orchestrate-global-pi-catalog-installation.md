@@ -84,7 +84,7 @@ subtasks use them verbatim.
 | ai-g9kwt | Document global Pi activation and verification | S | general-purpose | 0.25 d · 2 files | `README.md`, `src/ai_dotfiles/scaffold/templates/builtin_ai_dotfiles_skill.md` |
 | ai-m7gr8 | Coordinate managed Pi hooks across scopes | M | general-purpose | 0.5–1 d · 5 files | `src/ai_dotfiles/core/pi_hooks.py`, `src/ai_dotfiles/core/pi_install.py`, `src/ai_dotfiles/scaffold/templates/pi_hooks.js`, `tests/integration/test_pi_hooks.py`, `tests/fixtures/pi_hook_bridge_v1.js` |
 | ai-nvk5x | Plan and publish native Pi profile resources | L | general-purpose | 1–2 d · 4 files | `src/ai_dotfiles/core/pi_install.py`, `src/ai_dotfiles/core/pi_mcp.py`, `src/ai_dotfiles/core/paths.py`, `tests/integration/test_pi_global_core.py` |
-| ai-t3g2w | Integrate global Pi CLI lifecycle and documentation | L | general-purpose | 1–2 d · 8 files | `src/ai_dotfiles/commands/install.py`, `src/ai_dotfiles/commands/add.py`, `src/ai_dotfiles/commands/remove.py`, `src/ai_dotfiles/commands/reconcile.py`, `src/ai_dotfiles/commands/status.py`, `src/ai_dotfiles/core/dsh_migrate.py`, `tests/integration/test_pi_global.py`, `tests/integration/test_pi_target.py` |
+| ai-t3g2w | Integrate global Pi CLI lifecycle | L | general-purpose | 1–2 d · 10 files | `src/ai_dotfiles/commands/install.py`, `src/ai_dotfiles/commands/add.py`, `src/ai_dotfiles/commands/remove.py`, `src/ai_dotfiles/commands/reconcile.py`, `src/ai_dotfiles/commands/status.py`, `src/ai_dotfiles/core/dsh_migrate.py`, `tests/integration/test_pi_global.py`, `tests/integration/test_pi_target.py`, `src/ai_dotfiles/core/pi_install.py`, `src/ai_dotfiles/core/dependencies.py` |
 
 ## Acceptance criteria
 
@@ -106,3 +106,14 @@ subtasks use them verbatim.
   child commit, PR, conflicting worktree or execution claim. Reuse this cut.
 - ai-nvk5x verified on the scoped diff: 129 Pi tests passed, including all pinned native cases. Ruff, Black, mypy and Git whitespace checks passed.
 - ai-m7gr8 verified on the scoped diff: 144 Pi tests passed with zero skips and 14 native hook cases. The producer scope seam matched the approved design. Full lint and type checks passed.
+- Phase 2 — `epic/ai-da8nc`, producer head `02b3b9e6a91cb0c3652f5a63e5446605e0e99430`.
+  The sweep read ai-t3g2w, ai-g9kwt and accepted decisions ai-da8nc-1 through -5.
+  Scoped source diffs were empty. The exported profile API matched the design.
+  Reproduction showed that an unrelated legacy invocation must avoid strict Pi
+  resolution when none of its targets or owned resources uses Pi. Added the
+  shared applicability guard and regression to the existing cut; no product fork.
+  Standing retry rule ai-da8nc-2 matched and work-check showed only the prepared
+  branch, its worktree and this session.
+- Disposable rehearsal against a copy of the active package selection: explicit enable selected 25 skills and the hook extension, native Pi RPC registered cc-review, and explicit disable restored the original manifest selections while preserving native settings.
+- ai-t3g2w compatibility check found that an exact forced removal may already lack its catalog source. Preserve existing removal through the shared dependency traversal and test the absent-source case. No product fork.
+- ai-t3g2w verified on the scoped diff: 315 focused tests passed with zero skips. Global commands and domain mutations covered native Pi and existing targets. Ruff, Black, mypy and Git whitespace checks passed.

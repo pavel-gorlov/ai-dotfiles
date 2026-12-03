@@ -20,7 +20,7 @@ No I/O happens here beyond reading catalog files — keep CLI concerns out.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from pathlib import Path
 
 from ai_dotfiles.core.domain_meta import read_domain_meta
@@ -109,6 +109,8 @@ def _check_exists(catalog: Path, dep: Element, source: Element) -> None:
 def resolve_transitive(
     catalog: Path,
     roots: Iterable[Element],
+    *,
+    allow_missing: Collection[str] = (),
 ) -> list[Element]:
     """Return ``roots`` plus all transitive dependencies in topological order.
 
@@ -118,7 +120,8 @@ def resolve_transitive(
 
     Raises :class:`DependencyCycleError` if a cycle is detected, or
     :class:`MissingDependencyError` if a referenced element is missing
-    from the catalog.
+    from the catalog. ``allow_missing`` exempts exact specifiers being
+    forcibly removed so callers can retire their previously owned resources.
     """
     visited: dict[str, Element] = {}
     on_stack: set[str] = set()
@@ -133,7 +136,8 @@ def resolve_transitive(
         on_stack.add(node.raw)
         stack_path.append(node.raw)
         for dep in read_depends(catalog, node):
-            _check_exists(catalog, dep, node)
+            if dep.raw not in allow_missing:
+                _check_exists(catalog, dep, node)
             visit(dep, stack_path)
         stack_path.pop()
         on_stack.discard(node.raw)

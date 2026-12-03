@@ -1,7 +1,7 @@
 ---
 id: ai-t3g2w
 kind: subtask
-status: to_do
+status: done
 created_at: '2026-12-03T20:16:16+00:00'
 parent: ai-gj7jm
 context_files:
@@ -13,6 +13,8 @@ context_files:
 - src/ai_dotfiles/core/dsh_migrate.py
 - tests/integration/test_pi_global.py
 - tests/integration/test_pi_target.py
+- src/ai_dotfiles/core/pi_install.py
+- src/ai_dotfiles/core/dependencies.py
 executor_agent: general-purpose
 size: L
 mode: write
@@ -25,17 +27,27 @@ status_history:
   session:
     harness: codex
     id: 01a23b6c-d083-7b50-9b2b-fa9a64630d64
+- at: '2026-12-03T20:53:08+00:00'
+  status: wip
+  session:
+    harness: codex
+    id: 01a23b6c-d083-7b50-9b2b-fa9a64630d64
+- at: '2026-12-03T21:08:11+00:00'
+  status: done
+  session:
+    harness: codex
+    id: 01a23b6c-d083-7b50-9b2b-fa9a64630d64
 dependencies:
 - ai-m7gr8
 ---
 
-# Integrate global Pi CLI lifecycle and documentation
+# Integrate global Pi CLI lifecycle
 
 ## Goal
 
 Integrate scoped Pi enable and disable, install, add, remove, reconcile, status, and domain member refresh.
 
-Size driver: Eight CLI and lifecycle test files, with dependency ordering, scope-specific writes, and package recovery.
+Size driver: Ten files. The shared core applicability guard preserves inactive-target behavior and the resolver extension preserves forced removal of an absent source. The remaining files cover entry points and regression tests.
 
 ## Context files
 
@@ -47,6 +59,8 @@ Size driver: Eight CLI and lifecycle test files, with dependency ordering, scope
 - `src/ai_dotfiles/core/dsh_migrate.py`
 - `tests/integration/test_pi_global.py`
 - `tests/integration/test_pi_target.py`
+- `src/ai_dotfiles/core/pi_install.py` (applicability guard)
+- `src/ai_dotfiles/core/dependencies.py` (forced removal of known missing dependency)
 
 ## Implementation design
 
@@ -63,7 +77,9 @@ Size driver: Eight CLI and lifecycle test files, with dependency ordering, scope
 - **Status/reconcile:** plan global with effective Pi selection, fold `PiReport` issues/skips and scope into existing result/exit handling. `--check` stays read-only and exits with existing drift convention. Apply only Pi-managed resources for the Pi part of normal reconcile. Avoid misleading legacy-only "nothing to reconcile" on active or retiring Pi. Keep existing other-target behavior and `--strict` contracts.
 - **Domain membership:** `core/dsh_migrate.py` keeps explicit legacy membership and effective transitive Pi membership separate, so new Pi admission has no legacy writes. Plan all affected scopes before writes. Keep project ignore sync project-only. A later scope failure restores catalog source through existing wrapper; if an earlier target published, explain repeat `ai-dotfiles install -g --prune` and project `ai-dotfiles install --prune` for affected scopes. Verify restoration and actual retry repair. Existing `commands/domain.py` output/error handling can surface reports unchanged.
 
-**Affected surface:** the eight context paths. `core/dependencies.py:resolve_transitive` already implements the shared closure algorithm. `commands/_codex_config_writer.py` is read-only and existing validations are reusable. Documentation is ai-g9kwt; no release or shell changes here.
+**Applicability:** In `core/pi_install.py` expose one narrow `pi_global_applicable(targets)` guard. A selected Pi target is always relevant. For an unselected target, check for the scoped profile registry only when the configured root is a valid, safely readable directory. An invalid override or unusable path in an unrelated global invocation leaves prior legacy behavior intact. Plan with the strict raw snapshot when Pi is explicitly selected, enabled/disabled via the dedicated options, or retiring known owned resources. Preserve the legacy manifest reader for unrelated commands, including historically accepted symlinks. When ordinary Pi planning is applicable, derive all Pi selectors/packages from the single strict raw snapshot. Do not duplicate registry path or detection logic across commands. Test suitable legacy plus invalid Pi directory/manifest-symlink cases.
+
+**Affected surface:** the ten context paths. Extend `core/dependencies.py:resolve_transitive` with a keyword defaulting to no exceptions. Tolerate a missing catalog source only for the exact forced removals in the current operation, before visiting that edge. Keep dependency validation and order for all other inputs. Apply this only on `remove -g --force` and pin a removed-source regression. The shared eligibility check avoids duplicated probing logic. `commands/_codex_config_writer.py` is read-only and existing validations are reusable. Documentation is ai-g9kwt; no release or shell changes here.
 
 **Edge cases:** raw missing fields, explicit empty targets, reordered/unfamiliar selectors, multiple initial targets, simultaneous updates, selected source unavailable, transitive standalone and domain members, forced remove and follow-up install, `--check` missing profile, retired profile state, mixed preflight error before any target writes, late Pi publish rollbacks, errors after an earlier domain scope. Keep parser ordering, skip advisories and error codes stable.
 
@@ -75,6 +91,12 @@ Size driver: Eight CLI and lifecycle test files, with dependency ordering, scope
 
 ## Definition of done
 
-- [ ] Exercise the normal CLI commands including default targets, opt-in and opt-out, same-profile refusal, non-persisted dependency closure, and drift output.
-- [ ] Verify precedence, preflight errors and documented recovery at all global mutation call sites, without unrelated target writes during opt-in or opt-out.
-- [ ] Run the affected Claude, Codex, DSH, and project Pi regression suites.
+- [x] Exercise the normal CLI commands including default targets, opt-in and opt-out, same-profile refusal, non-persisted dependency closure, and drift output.
+- [x] Verify precedence, preflight errors and documented recovery at all global mutation call sites, without unrelated target writes during opt-in or opt-out.
+- [x] Run the affected Claude, Codex, DSH, and project Pi regression suites.
+
+## Evidence
+
+- Python 3.12 and pinned Pi 1.6.1: 315 focused tests passed with zero skips, covering native Pi, the global CLI lifecycle, forced removal, domain refresh and existing targets.
+- Disposable active-catalog explicit enable/disable rehearsal restored the original manifest and retained the native settings sentinel.
+- Ruff, Black, mypy and Git whitespace checks passed.

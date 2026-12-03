@@ -14,6 +14,7 @@ Thin wrapper over the ``core`` modules. Two modes:
 
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 import click
@@ -28,6 +29,7 @@ from ai_dotfiles.commands._codex_config_writer import (
 from ai_dotfiles.commands._dsh_report import print_dsh_diagnostics
 from ai_dotfiles.core import (
     claude_copy,
+    codex_config,
     codex_global,
     codex_install,
     elements,
@@ -62,7 +64,19 @@ from ai_dotfiles.core.elements import Element, ElementType
 from ai_dotfiles.core.errors import AiDotfilesError, ConfigError, MissingDependencyError
 from ai_dotfiles.core.gitignore import sync_gitignore
 from ai_dotfiles.core.mcp_apply import rebuild_claude_config
-from ai_dotfiles.core.pi_install import PiReport, apply_pi_project, plan_pi_project
+from ai_dotfiles.core.mcp_merge import collect_mcp_fragments
+from ai_dotfiles.core.pi_install import (
+    PiGlobalManifestSnapshot,
+    PiGlobalManifestUpdate,
+    PiPlan,
+    PiReport,
+    apply_pi_global,
+    apply_pi_project,
+    pi_global_applicable,
+    plan_pi_global,
+    plan_pi_project,
+    read_pi_global_manifest,
+)
 from ai_dotfiles.core.runtime import (
     ProvisionResult,
     bin_dir_on_path,
@@ -115,17 +129,39 @@ from ai_dotfiles.core.settings_ownership import (
     is_flag=True,
     help="Refuse source/adaptation errors instead of installing the supported subset.",
 )
+@click.option(
+    "--enable-target",
+    type=click.Choice(["pi"]),
+    help="Enable and install one global target.",
+)
+@click.option(
+    "--disable-target",
+    type=click.Choice(["pi"]),
+    help="Disable one global target and retire its managed resources.",
+)
 def install(
     is_global: bool,
     prune: bool,
     no_gitignore: bool,
     strict_deps: bool,
     strict: bool = False,
+    enable_target: str | None = None,
+    disable_target: str | None = None,
 ) -> None:
     """Install packages from the manifest (project by default, or global)."""
+    if enable_target and disable_target:
+        raise click.UsageError("--enable-target and --disable-target are exclusive.")
+    if (enable_target or disable_target) and not is_global:
+        raise click.UsageError("--enable-target and --disable-target require -g.")
     try:
         if is_global:
-            _install_global(prune=prune, strict_deps=strict_deps, strict=strict)
+            _install_global(
+                prune=prune,
+                strict_deps=strict_deps,
+                strict=strict,
+                enable_target=enable_target,
+                disable_target=disable_target,
+            )
         else:
             _install_project(
                 prune=prune,
@@ -156,36 +192,88 @@ def _expand_manifest_deps(
     Returns the post-expansion list of packages.
     """
     packages = manifest.get_packages(manifest_path)
-    if not packages:
+    _, missing = _resolve_install_deps(packages, catalog, strict_deps=strict_deps)
+    if not missing:
         return packages
+    _report_added_deps(missing)
+    if persist:
+        manifest.add_packages(manifest_path, missing)
+        return manifest.get_packages(manifest_path)
+    return [*packages, *missing]
 
-    parsed = elements.parse_elements(packages)
+
+def _resolve_install_deps(
+    packages: Sequence[str],
+    catalog: Path,
+    *,
+    strict_deps: bool,
+    missing_hint: str = (
+        "Add them with 'ai-dotfiles add', or rerun without --strict-deps "
+        "to auto-add them."
+    ),
+) -> tuple[list[str], list[str]]:
+    parsed = elements.parse_elements(list(packages))
     for element in parsed:
         elements.validate_element_exists(element, catalog)
 
-    expanded = resolve_transitive(catalog, parsed)
+    expanded = [element.raw for element in resolve_transitive(catalog, parsed)]
     existing_set = set(packages)
-    missing = [el for el in expanded if el.raw not in existing_set]
-    if not missing:
-        return packages
-
-    if strict_deps:
-        names = ", ".join(el.raw for el in missing)
+    missing = [package for package in expanded if package not in existing_set]
+    if strict_deps and missing:
+        names = ", ".join(missing)
         raise MissingDependencyError(
-            f"Manifest is missing transitive dependencies: {names}. "
-            "Add them with 'ai-dotfiles add', or rerun without --strict-deps "
-            "to auto-add them."
+            f"Manifest is missing transitive dependencies: {names}. {missing_hint}"
         )
+    return expanded, missing
 
-    for el in missing:
+
+def _report_added_deps(missing: Sequence[str]) -> None:
+    for package in missing:
         ui.warn(
-            f"Pulling in {el.raw} (required by an entry already in the "
+            f"Pulling in {package} (required by an entry already in the "
             "manifest); adding it to the manifest."
         )
-    if persist:
-        manifest.add_packages(manifest_path, [el.raw for el in missing])
-        return manifest.get_packages(manifest_path)
-    return [*packages, *(el.raw for el in missing)]
+
+
+def _read_global_targets(
+    manifest_path: Path,
+) -> tuple[list[str], PiGlobalManifestSnapshot | None]:
+    targets = manifest.get_targets(manifest_path)
+    if not pi_global_applicable(targets):
+        return targets, None
+    snapshot = read_pi_global_manifest()
+    return list(snapshot.targets), snapshot
+
+
+def _plan_effective_global_pi(
+    snapshot: PiGlobalManifestSnapshot | None,
+    packages: list[str],
+    catalog: Path,
+    *,
+    update_packages: bool = False,
+    excluded: Collection[str] = (),
+) -> PiPlan | None:
+    if snapshot is None:
+        return None
+    effective = (
+        [
+            element.raw
+            for element in resolve_transitive(
+                catalog, elements.parse_elements(packages), allow_missing=excluded
+            )
+            if element.raw not in excluded
+        ]
+        if "pi" in snapshot.targets
+        else []
+    )
+    return plan_pi_global(
+        effective,
+        catalog,
+        snapshot.targets,
+        manifest_update=PiGlobalManifestUpdate(
+            snapshot.raw, packages=packages if update_packages else None
+        ),
+    )
 
 
 def _install_project(
@@ -316,7 +404,12 @@ def _install_project(
 
 
 def _install_global(
-    *, prune: bool = False, strict_deps: bool = False, strict: bool = False
+    *,
+    prune: bool = False,
+    strict_deps: bool = False,
+    strict: bool = False,
+    enable_target: str | None = None,
+    disable_target: str | None = None,
 ) -> None:
     storage = paths.storage_root()
     if not storage.is_dir():
@@ -324,11 +417,15 @@ def _install_global(
             f"Storage not found: {storage}. Run 'ai-dotfiles init -g' first."
         )
 
+    catalog = paths.catalog_dir()
+    if enable_target or disable_target:
+        _install_pi_selector(
+            catalog, enable=enable_target is not None, strict_deps=strict_deps
+        )
+        return
+
     manifest_path = paths.global_manifest_path()
-    # An absent `targets` field resolves to ["claude"], so the default
-    # global install stays byte-identical; `"targets": ["claude","codex"]`
-    # in global.json opts the user scope into the Codex target too.
-    targets = manifest.get_targets(manifest_path)
+    targets, snapshot = _read_global_targets(manifest_path)
 
     claude_dir = paths.claude_global_dir()
     backup = paths.backup_dir()
@@ -337,21 +434,43 @@ def _install_global(
     ui.info("Installing global configuration...")
 
     global_messages: list[str] = []
-    packages = _expand_manifest_deps(
-        manifest_path, paths.catalog_dir(), strict_deps=strict_deps, persist=not strict
-    )
-    parsed = elements.parse_elements(packages)
-    codex_admission = (
-        preflight_codex_pairs(
-            parsed, global_layout(), paths.catalog_dir(), strict=strict
+    pi_plan = None
+    missing: list[str] = []
+    if snapshot is None:
+        packages = _expand_manifest_deps(
+            manifest_path, catalog, strict_deps=strict_deps, persist=not strict
         )
-        if "codex" in targets
+    else:
+        effective: list[str] = []
+        if {"claude", "codex", "dsh", "pi"}.intersection(targets):
+            effective, missing = _resolve_install_deps(
+                snapshot.packages, catalog, strict_deps=strict_deps
+            )
+        packages = [*snapshot.packages, *missing]
+        pi_plan = plan_pi_global(
+            effective if "pi" in targets else [],
+            catalog,
+            targets,
+            manifest_update=PiGlobalManifestUpdate(snapshot.raw, packages=packages),
+        )
+    parsed = elements.parse_elements(packages)
+    codex_layout = global_layout() if "codex" in targets else None
+    codex_admission = (
+        preflight_codex_pairs(parsed, codex_layout, catalog, strict=strict)
+        if codex_layout is not None
         else None
     )
-    plan_dsh_catalog_lifecycle(
-        None, packages, paths.catalog_dir(), targets, strict=strict
-    )
-    if strict:
+    plan_dsh_catalog_lifecycle(None, packages, catalog, targets, strict=strict)
+    if pi_plan is not None and "claude" in targets and packages:
+        _preflight_global_claude(packages, claude_dir, catalog)
+    if pi_plan is not None and codex_layout is not None:
+        _preflight_codex_config(packages, codex_layout, catalog)
+
+    if pi_plan is not None:
+        _report_added_deps(missing)
+        if missing and pi_plan.has_legacy_target:
+            manifest.add_packages(manifest_path, missing)
+    elif strict and snapshot is None:
         manifest.add_packages(manifest_path, packages)
     if "claude" in targets:
         claude_dir.mkdir(parents=True, exist_ok=True)
@@ -365,8 +484,7 @@ def _install_global(
     fragment_count = 0
 
     any_shim = False
-    if packages:
-        catalog = paths.catalog_dir()
+    if packages and (pi_plan is None or pi_plan.has_legacy_target):
         for element in parsed:
             elements.validate_element_exists(element, catalog)
 
@@ -405,15 +523,13 @@ def _install_global(
                 save_settings_ownership(claude_dir, new_ownership)
 
     _report_dsh_result(
-        apply_dsh_catalog_lifecycle(
-            None, packages, paths.catalog_dir(), targets, strict=strict
-        )
+        apply_dsh_catalog_lifecycle(None, packages, catalog, targets, strict=strict)
     )
     if "codex" in targets:
         _install_codex_global(
             parsed,
             packages,
-            paths.catalog_dir(),
+            catalog,
             prune=prune,
             admission=codex_admission,
         )
@@ -421,7 +537,17 @@ def _install_global(
     if prune and "claude" in targets:
         # The global scope is always symlink-mode (the global `.claude/`
         # sits next to the catalog, so symlinks resolve); no copy prune.
-        _report_pruned(claude_dir, storage, parsed, paths.catalog_dir(), "symlink")
+        _report_pruned(claude_dir, storage, parsed, catalog, "symlink")
+
+    if pi_plan is not None:
+        _report_pi_result(
+            apply_pi_global(
+                pi_plan,
+                manifest_mode="legacy" if pi_plan.has_legacy_target else "guarded",
+            )
+        )
+        if pi_plan.enabled and not pi_plan.has_legacy_target:
+            any_shim = _provision_runtimes(parsed, catalog)
 
     _print_summary(
         parsed,
@@ -431,6 +557,60 @@ def _install_global(
         extra_global=len(global_messages),
     )
     _maybe_print_path_hint(any_shim)
+
+
+def _install_pi_selector(catalog: Path, *, enable: bool, strict_deps: bool) -> None:
+    snapshot = read_pi_global_manifest()
+    effective: list[str] = []
+    if enable:
+        targets = list(snapshot.targets)
+        if "pi" in targets:
+            first = targets.index("pi")
+            targets = targets[: first + 1] + [
+                target for target in targets[first + 1 :] if target != "pi"
+            ]
+        else:
+            targets.append("pi")
+        effective, _ = _resolve_install_deps(
+            snapshot.packages,
+            catalog,
+            strict_deps=strict_deps,
+            missing_hint=(
+                "Add them with 'ai-dotfiles add -g', or omit --strict-deps to "
+                "resolve them for Pi without changing the packages list."
+            ),
+        )
+    else:
+        targets = [target for target in snapshot.targets if target != "pi"]
+    plan = plan_pi_global(
+        effective,
+        catalog,
+        targets,
+        manifest_update=PiGlobalManifestUpdate(snapshot.raw, targets=targets),
+    )
+    assert plan is not None  # An explicit target update always plans the profile.
+    _report_pi_result(apply_pi_global(plan))
+
+
+def _preflight_global_claude(
+    packages: list[str], claude_dir: Path, catalog: Path
+) -> None:
+    settings_path = claude_dir / "settings.json"
+    if not settings_path.is_symlink() and settings_path.exists():
+        settings_merge.load_fragment(settings_path)
+    for path in settings_merge.collect_domain_fragments(packages, catalog):
+        settings_merge.load_fragment(path)
+
+
+def _preflight_codex_config(
+    packages: list[str], layout: CodexLayout, catalog: Path
+) -> None:
+    fragments = settings_merge.collect_domain_fragments(packages, catalog)
+    codex_config.config_state(
+        layout.codex_dir,
+        [(path.parent.name, path) for path in fragments],
+        collect_mcp_fragments(packages, catalog),
+    )
 
 
 def _maybe_sync_gitignore(

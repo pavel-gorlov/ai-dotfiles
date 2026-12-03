@@ -36,6 +36,7 @@ from ai_dotfiles.core import (
     settings_ownership,
     symlinks,
 )
+from ai_dotfiles.core.catalog_admission import preflight_codex_pairs
 from ai_dotfiles.core.codex_layout import CodexLayout
 from ai_dotfiles.core.codex_targets import (
     CodexPair,
@@ -43,7 +44,7 @@ from ai_dotfiles.core.codex_targets import (
     iter_codex_pairs,
     iter_codex_rule_plans,
 )
-from ai_dotfiles.core.dependencies import topological_sort
+from ai_dotfiles.core.dependencies import resolve_transitive, topological_sort
 from ai_dotfiles.core.dsh_admission import (
     refused_diagnostics,
     require_admission,
@@ -115,11 +116,18 @@ from ai_dotfiles.core.local_discovery import (
     is_catalog_managed_path,
     iter_local_elements,
 )
+from ai_dotfiles.core.mcp_merge import collect_mcp_fragments
 from ai_dotfiles.core.pi_install import (
+    PiGlobalManifestSnapshot,
+    PiGlobalManifestUpdate,
     PiPlan,
     PiReport,
+    apply_pi_global,
     apply_pi_project,
+    pi_global_applicable,
+    plan_pi_global,
     plan_pi_project,
+    read_pi_global_manifest,
 )
 from ai_dotfiles.core.settings_merge import strip_owned
 from ai_dotfiles.core.shared_instructions import project_instruction_plan
@@ -1387,9 +1395,11 @@ class DomainCatalogScope:
     manifest_path: Path
     project_root: Path | None
     claude_dir: Path
-    packages: tuple[str, ...]
+    packages: tuple[str, ...] | None
     targets: tuple[str, ...]
     mode: InstallMode
+    pi_packages: tuple[str, ...] | None
+    pi_manifest: PiGlobalManifestSnapshot | None
 
 
 @dataclass(frozen=True)
@@ -1418,24 +1428,57 @@ def _domain_catalog_scopes(name: str, catalog: Path) -> tuple[DomainCatalogScope
             )
         )
     scopes = []
+    specifier = f"@{name}"
     for label, manifest_path, project_root, claude_dir in candidates:
         packages = manifest.get_packages(manifest_path)
-        if f"@{name}" not in packages:
+        if project_root is not None and specifier not in packages:
             continue
-        ordered = topological_sort(catalog, parse_elements(packages))
+        try:
+            targets = manifest.get_targets(manifest_path)
+        except ConfigError:
+            if specifier in packages:
+                raise
+            continue
+        pi_manifest = None
+        pi_packages: tuple[str, ...] | None = None
+        if project_root is None and pi_global_applicable(targets):
+            pi_manifest = read_pi_global_manifest()
+            packages, targets = list(pi_manifest.packages), list(pi_manifest.targets)
+            if "pi" in targets:
+                effective = resolve_transitive(catalog, parse_elements(packages))
+                if specifier in (element.raw for element in effective):
+                    pi_packages = tuple(element.raw for element in effective)
+            elif specifier in packages:
+                pi_packages = ()
+        elif project_root is not None and "pi" in targets:
+            pi_packages = tuple(packages)
+
+        explicit = specifier in packages
+        if not explicit and pi_packages is None:
+            continue
+        ordered = (
+            tuple(
+                element.raw
+                for element in topological_sort(catalog, parse_elements(packages))
+            )
+            if explicit
+            else None
+        )
         scopes.append(
             DomainCatalogScope(
                 label,
                 manifest_path,
                 project_root,
                 claude_dir,
-                tuple(element.raw for element in ordered),
-                tuple(manifest.get_targets(manifest_path)),
+                ordered,
+                tuple(targets),
                 (
                     "copy"
                     if project_root and manifest.get_link_mode(manifest_path) == "copy"
                     else "link"
                 ),
+                pi_packages,
+                pi_manifest,
             )
         )
     return tuple(scopes)
@@ -1460,7 +1503,10 @@ def _domain_member_source(
 
 
 def _rebuild_domain_claude(
-    scope: DomainCatalogScope, catalog: Path, warnings: list[str]
+    scope: DomainCatalogScope,
+    packages: Sequence[str],
+    catalog: Path,
+    warnings: list[str],
 ) -> None:
     if scope.project_root is not None:
         from ai_dotfiles.core.mcp_apply import rebuild_claude_config
@@ -1474,7 +1520,7 @@ def _rebuild_domain_claude(
             warn=warnings.append,
         )
         return
-    fragments = settings_merge.collect_domain_fragments(list(scope.packages), catalog)
+    fragments = settings_merge.collect_domain_fragments(list(packages), catalog)
     target = scope.claude_dir / "settings.json"
     existing = (
         settings_merge.load_fragment(target)
@@ -1509,27 +1555,103 @@ def _refresh_domain_targets(
     old_pairs: Mapping[DomainCatalogScope, Sequence[CodexPair]],
     old_rules: Mapping[DomainCatalogScope, Sequence[CodexRulePlan]],
 ) -> DomainCatalogMutation:
-    # No target writes until every scope proves its complete desired retirement.
     pi_plans: list[tuple[DomainCatalogScope, PiPlan]] = []
     for scope in scopes:
+        if scope.pi_packages is None:
+            continue
+        if scope.pi_manifest is not None:
+            pi_plan = plan_pi_global(
+                scope.pi_packages,
+                catalog,
+                scope.targets,
+                manifest_update=PiGlobalManifestUpdate(scope.pi_manifest.raw),
+            )
+        else:
+            pi_plan = plan_pi_project(
+                scope.project_root, scope.pi_packages, catalog, scope.targets
+            )
+        if pi_plan is not None:
+            pi_plans.append((scope, pi_plan))
+    for scope in scopes:
+        if scope.packages is None:
+            continue
         plan_dsh_catalog_lifecycle(
             scope.project_root, scope.packages, catalog, scope.targets, mode=scope.mode
         )
-        if scope.project_root is not None and "pi" in scope.targets:
-            pi_plan = plan_pi_project(
-                scope.project_root,
-                manifest.get_packages(scope.manifest_path),
-                catalog,
-                scope.targets,
+        if pi_plans and "codex" in scope.targets:
+            layout = (
+                codex_layout.project_layout(scope.project_root)
+                if scope.project_root
+                else codex_layout.global_layout()
             )
-            if pi_plan is not None:
-                pi_plans.append((scope, pi_plan))
+            packages = list(scope.packages)
+            preflight_codex_pairs(parse_elements(packages), layout, catalog)
+            fragments = settings_merge.collect_domain_fragments(packages, catalog)
+            codex_config.config_state(
+                layout.codex_dir,
+                [(path.parent.name, path) for path in fragments],
+                collect_mcp_fragments(packages, catalog),
+            )
+        if pi_plans and "claude" in scope.targets:
+            fragments = settings_merge.collect_domain_fragments(
+                list(scope.packages), catalog
+            )
+            settings_merge.assemble_settings(fragments)
+            settings_path = scope.claude_dir / "settings.json"
+            if not settings_path.is_symlink() and settings_path.exists():
+                settings_merge.load_fragment(settings_path)
+
+    touched: set[Path | None] = set()
+    try:
+        return _apply_domain_targets(
+            domain,
+            member,
+            source,
+            catalog,
+            scopes,
+            pi_plans,
+            removing=removing,
+            old_pairs=old_pairs,
+            old_rules=old_rules,
+            touched=touched,
+        )
+    except (AiDotfilesError, OSError) as exc:
+        if not pi_plans or not touched:
+            raise
+        commands = []
+        if None in touched:
+            commands.append("'ai-dotfiles install -g --prune'")
+        if any(root is not None for root in touched):
+            commands.append("'ai-dotfiles install --prune' in the affected project")
+        raise LinkError(
+            f"{exc} Run {' and '.join(commands)} to refresh the restored catalog."
+        ) from exc
+
+
+def _apply_domain_targets(
+    domain: Element,
+    member: Element,
+    source: Path,
+    catalog: Path,
+    scopes: Sequence[DomainCatalogScope],
+    pi_plans: Sequence[tuple[DomainCatalogScope, PiPlan]],
+    *,
+    removing: bool,
+    old_pairs: Mapping[DomainCatalogScope, Sequence[CodexPair]],
+    old_rules: Mapping[DomainCatalogScope, Sequence[CodexRulePlan]],
+    touched: set[Path | None],
+) -> DomainCatalogMutation:
     linked: list[tuple[str, Path]] = []
     unlinked: list[tuple[str, Path]] = []
     warnings: list[str] = []
     reports = []
     for scope in scopes:
-        selected = parse_elements(list(scope.packages))
+        packages = scope.packages
+        if packages is None:
+            continue
+        if {"claude", "codex", "dsh"}.intersection(scope.targets):
+            touched.add(scope.project_root)
+        selected = parse_elements(list(packages))
         if "claude" in scope.targets:
             sub = source.relative_to(catalog / domain.name)
             target = scope.claude_dir / sub
@@ -1560,12 +1682,14 @@ def _refresh_domain_targets(
                         symlinks.safe_symlink(original, destination, paths.backup_dir())
             if not removing:
                 linked.append((scope.label, sub))
-            _rebuild_domain_claude(scope, catalog, warnings)
+            _rebuild_domain_claude(scope, packages, catalog, warnings)
         report = apply_dsh_catalog_lifecycle(
-            scope.project_root, scope.packages, catalog, scope.targets, mode=scope.mode
+            scope.project_root, packages, catalog, scope.targets, mode=scope.mode
         )
         if report is not None:
             reports.append(report)
+            if report.changed_paths:
+                touched.add(scope.project_root)
         if "codex" not in scope.targets:
             continue
         layout = (
@@ -1592,7 +1716,7 @@ def _refresh_domain_targets(
             domain,
             layout,
             catalog,
-            scope.packages,
+            packages,
             scope.targets,
             rule_plans=old_rules.get(scope, ()),
         )
@@ -1616,15 +1740,11 @@ def _refresh_domain_targets(
 
                     ensure_not_reserved(plan.source)
                 codex_install.apply_codex_rule_blocks(plan.source, plan.agents_md_paths)
-        fragments = settings_merge.collect_domain_fragments(
-            list(scope.packages), catalog
-        )
+        fragments = settings_merge.collect_domain_fragments(list(packages), catalog)
         contributions = [(path.parent.name, path) for path in fragments]
         codex_config.write_codex_config(layout.codex_dir, contributions)
-        from ai_dotfiles.core.mcp_merge import collect_mcp_fragments
-
         codex_config.write_codex_mcp(
-            layout.codex_dir, collect_mcp_fragments(list(scope.packages), catalog)
+            layout.codex_dir, collect_mcp_fragments(list(packages), catalog)
         )
         codex_hooks.write_codex_hooks(layout.codex_dir, contributions)
         codex_rules.write_codex_rules(layout.codex_dir, contributions)
@@ -1632,7 +1752,21 @@ def _refresh_domain_targets(
 
     pi_reports = []
     for scope, planned in pi_plans:
-        pi_reports.append(apply_pi_project(planned))
+        try:
+            pi_report = (
+                apply_pi_global(planned)
+                if scope.project_root is None
+                else apply_pi_project(planned)
+            )
+        except (AiDotfilesError, OSError):
+            if touched:
+                touched.add(scope.project_root)
+            raise
+        pi_reports.append(pi_report)
+        if pi_report.changed_paths:
+            touched.add(scope.project_root)
+        if scope.project_root is None:
+            continue
         if manifest.get_flag(scope.manifest_path, "manage_gitignore", True) and (
             manifest.get_flag(paths.global_manifest_path(), "manage_gitignore", True)
         ):
@@ -1642,7 +1776,7 @@ def _refresh_domain_targets(
                 )
             except (AiDotfilesError, OSError) as exc:
                 warnings.append(f"Cannot refresh managed .gitignore paths: {exc}")
-    if scopes:
+    if any(scope.packages is not None for scope in scopes):
         from ai_dotfiles.core.runtime import provision_domain_runtime
 
         try:
@@ -1687,7 +1821,7 @@ def mutate_domain_member(
     old_rules: dict[DomainCatalogScope, Sequence[CodexRulePlan]] = {}
     if removing:
         for scope in scopes:
-            if "codex" not in scope.targets:
+            if scope.packages is None or "codex" not in scope.targets:
                 continue
             layout = (
                 codex_layout.project_layout(scope.project_root)
