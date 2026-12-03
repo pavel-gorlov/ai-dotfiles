@@ -599,6 +599,7 @@ def _preflight_global_claude(
     settings_path = claude_dir / "settings.json"
     if not settings_path.is_symlink() and settings_path.exists():
         settings_merge.load_fragment(settings_path)
+    load_settings_ownership(claude_dir)
     for path in settings_merge.collect_domain_fragments(packages, catalog):
         settings_merge.load_fragment(path)
 

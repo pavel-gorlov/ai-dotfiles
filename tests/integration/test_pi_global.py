@@ -426,6 +426,26 @@ def test_mixed_package_changes_preflight_existing_codex_hooks(
     assert _legacy(scope) == before_legacy
 
 
+@pytest.mark.parametrize("command", ["install", "add", "remove"])
+def test_mixed_package_changes_preflight_claude_settings_ownership(
+    scope: Scope, command: str
+) -> None:
+    make_skill(scope.catalog / "skills" / "new")
+    before = _write(scope.manifest, targets=["pi", "claude"], packages=["skill:fixture"])
+    invoke("install", "-g")
+    ledger = scope.claude / ".ai-dotfiles-settings-ownership.json"
+    ledger.write_text("{invalid\n")
+    before_pi = _tree(scope.profile)
+    before_legacy = _legacy(scope)
+    packages = {"install": (), "add": ("skill:new",), "remove": ("skill:fixture",)}
+
+    output = invoke(command, "-g", *packages[command], expected=1).output
+    assert ledger.name in output
+    assert scope.manifest.read_bytes() == before
+    assert _tree(scope.profile) == before_pi
+    assert _legacy(scope) == before_legacy
+
+
 @pytest.mark.parametrize("mixed", [False, True], ids=["pi-only", "mixed"])
 @pytest.mark.parametrize("command", ["install", "add", "remove"])
 def test_late_publish_rolls_back_pi_and_retries(
