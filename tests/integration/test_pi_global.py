@@ -564,6 +564,34 @@ def test_transitive_global_domain_member_updates_only_pi(
     assert scope.manifest.read_bytes() == before
 
 
+@pytest.mark.parametrize("project_selected", [False, True])
+def test_domain_mutation_skips_unrelated_invalid_global_pi_scope(
+    scope: Scope,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    project_selected: bool,
+) -> None:
+    domain = _domain(scope.catalog, "edited")
+    _domain(scope.catalog, "unrelated", "@missing")
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    if project_selected:
+        write_project(project, ["pi"], ["@edited"])
+    before = _write(scope.manifest, targets=["pi"], packages=["@unrelated"])
+
+    invoke("domain", "add", "edited", "skill", "member")
+    source = domain / "skills" / "member"
+    project_skill = project / ".pi" / "skills" / "member"
+    assert source.is_dir()
+    assert project_skill.is_symlink() == project_selected
+    invoke("domain", "remove", "edited", "skill", "member")
+    assert not source.exists()
+    assert not project_skill.is_symlink()
+    assert scope.manifest.read_bytes() == before
+    assert not scope.profile.exists()
+
+
 def test_domain_preflights_project_before_global_publication(
     scope: Scope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
