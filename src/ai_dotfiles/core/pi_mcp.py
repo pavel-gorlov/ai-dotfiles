@@ -78,8 +78,12 @@ def _finite_float(value: str) -> float:
     return parsed
 
 
-def _read_config(content: bytes, path: Path) -> dict[str, object]:
-    error = ConfigError if path == PI_MCP_PATH else SourceError
+def _read_config(
+    content: bytes,
+    path: Path,
+    *,
+    error: type[ConfigError] | type[SourceError] = ConfigError,
+) -> dict[str, object]:
     try:
         data = json.loads(
             content.decode("utf-8-sig"),
@@ -94,8 +98,12 @@ def _read_config(content: bytes, path: Path) -> dict[str, object]:
     return data
 
 
-def _read_servers(data: dict[str, object], path: Path) -> dict[str, dict[str, object]]:
-    error = ConfigError if path == PI_MCP_PATH else SourceError
+def _read_servers(
+    data: dict[str, object],
+    path: Path,
+    *,
+    error: type[ConfigError] | type[SourceError] = ConfigError,
+) -> dict[str, dict[str, object]]:
     servers = data.get("mcpServers", {})
     if not isinstance(servers, dict):
         raise error(f"Pi MCP config {path}: mcpServers must be a JSON object")
@@ -338,7 +346,8 @@ def collect_pi_mcp(
         content = read_source(path)
         relative = path.relative_to(catalog).as_posix()
         fingerprints[relative] = hashlib.sha256(content).hexdigest()
-        for name, raw in _read_servers(_read_config(content, path), path).items():
+        data = _read_config(content, path, error=SourceError)
+        for name, raw in _read_servers(data, path, error=SourceError).items():
             source = _Source(path, name)
             if _NAME.fullmatch(name) is None:
                 raise source.error(
@@ -382,13 +391,17 @@ def is_generated_mcp_file(content: bytes, ownership: PiMcpOwnership) -> bool:
 
 
 def plan_mcp_update(
-    current: bytes | None, desired: PiMcpPlan | None, recorded: PiMcpOwnership | None
+    current: bytes | None,
+    desired: PiMcpPlan | None,
+    recorded: PiMcpOwnership | None,
+    *,
+    path: Path = PI_MCP_PATH,
 ) -> tuple[bytes | None, PiMcpOwnership | None, list[str]]:
     """Merge only attested entries, keeping all other config data opaque."""
     wanted = desired.servers if desired is not None else {}
     previous = recorded.entries if recorded is not None else {}
-    data = _read_config(current, PI_MCP_PATH) if current is not None else {}
-    servers = _read_servers(data, PI_MCP_PATH)
+    data = _read_config(current, path) if current is not None else {}
+    servers = _read_servers(data, path)
     updated = servers.copy()
     drift = []
     changed = False
@@ -402,12 +415,12 @@ def plan_mcp_update(
         signature = _signature(config)
         if signature != previous[name].sha256:
             raise ConfigError(
-                f"Pi MCP entry is foreign or was replaced: {PI_MCP_PATH} [{name}]"
+                f"Pi MCP entry is foreign or was replaced: {path} [{name}]"
             )
         signatures[name] = signature
 
     for name in sorted(previous.keys() - wanted.keys()):
-        drift.append(f"{PI_MCP_PATH} [{name}] RETIRED (no longer selected)")
+        drift.append(f"{path} [{name}] RETIRED (no longer selected)")
         if name in updated:
             del updated[name]
             changed = True
@@ -421,11 +434,11 @@ def plan_mcp_update(
         )
         if conflict is not None:
             raise ConfigError(
-                f"Pi MCP name collision: {PI_MCP_PATH} [{name}] conflicts with "
+                f"Pi MCP name collision: {path} [{name}] conflicts with "
                 f"unmanaged server {conflict!r} (Pi namespace)"
             )
         entries[name] = server.ownership
-        label = f"{PI_MCP_PATH} [{name}]"
+        label = f"{path} [{name}]"
         if name not in signatures:
             drift.append(f"{label} MISSING")
         elif previous[name].generator != server.ownership.generator:

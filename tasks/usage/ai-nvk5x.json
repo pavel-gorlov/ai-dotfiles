@@ -1,0 +1,101 @@
+{
+  "format": 1,
+  "task": "ai-nvk5x",
+  "snapshot_at": "2026-12-03T20:40:30+00:00",
+  "last_exit": "2026-12-03T20:40:30+00:00",
+  "partial": {
+    "recorded": [],
+    "computed": []
+  },
+  "unparsed": 0,
+  "totals": {
+    "tokens": {},
+    "time": {
+      "wall_clock": 800.0,
+      "active": 799.939,
+      "owner_wait": 0.0,
+      "idle": 0.061
+    },
+    "unattributed": {
+      "tokens": 0,
+      "share": 0.0
+    },
+    "stages": {
+      "skill": {},
+      "agent": {}
+    }
+  },
+  "intervals": {
+    "wall_clock": [
+      [
+        "2026-12-03T20:27:10+00:00",
+        "2026-12-03T20:40:30+00:00"
+      ]
+    ],
+    "active": [
+      [
+        "2026-12-03T20:27:10+00:00",
+        "2026-12-03T20:40:29.939000+00:00"
+      ]
+    ],
+    "owner_wait": [],
+    "idle": [
+      [
+        "2026-12-03T20:40:29.939000+00:00",
+        "2026-12-03T20:40:30+00:00"
+      ]
+    ]
+  },
+  "codex_roots": {
+    "01a23b6c-d083-7b50-9b2b-fa9a64630d64": "01a23b6c-d083-7b50-9b2b-fa9a64630d64"
+  },
+  "commits": [],
+  "uncommitted_tail": {
+    "tokens": {},
+    "time": {
+      "wall_clock": 800.0,
+      "active": 799.939,
+      "owner_wait": 0.0,
+      "idle": 0.061
+    },
+    "after": null
+  },
+  "sessions": [
+    {
+      "harness": "codex",
+      "id": "01a23b6c-d083-7b50-9b2b-fa9a64630d64",
+      "bound": true,
+      "first": "2026-12-03T14:25:12.129000+00:00",
+      "last": "2026-12-03T20:40:29.939000+00:00",
+      "tokens": {},
+      "time": {
+        "wall_clock": 799.939,
+        "active": 799.939,
+        "owner_wait": 0.0,
+        "idle": 0.0
+      },
+      "stages": {
+        "skill": {},
+        "agent": {}
+      },
+      "unattributed": {
+        "tokens": 0,
+        "share": 0.0
+      },
+      "unparsed": 0,
+      "caveats": [
+        "autocompaction tokens are missing from Codex totals"
+      ],
+      "intervals": {
+        "active": [
+          [
+            "2026-12-03T20:27:10+00:00",
+            "2026-12-03T20:40:29.939000+00:00"
+          ]
+        ],
+        "owner_wait": []
+      },
+      "slices": []
+    }
+  ]
+}

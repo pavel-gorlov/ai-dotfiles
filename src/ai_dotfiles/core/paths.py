@@ -7,7 +7,12 @@ No directory creation happens in this module — functions only compute paths.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+from urllib.parse import unquote
+from urllib.request import url2pathname
+
+from ada_url import URL
 
 from ai_dotfiles.core.errors import ConfigError
 
@@ -82,6 +87,39 @@ def codex_home() -> Path:
     return Path.home() / ".codex"
 
 
+def pi_agent_dir() -> Path:
+    """Return Pi's native profile path without resolving directory symlinks."""
+    override = os.environ.get("PI_CODING_AGENT_DIR")
+    if not override:
+        return Path.home() / ".pi" / "agent"
+    if os.name == "nt" and "\\" not in override:
+        drive = re.fullmatch(r"/(?:mnt/|cygdrive/)?([a-z])(?:/(.*))?", override, re.I)
+        if drive is not None:
+            suffix = (drive[2] or "").replace("/", "\\")
+            override = drive[1].upper() + ":\\" + suffix
+    if override == "~":
+        return Path.home()
+    if override.startswith("~/") or (os.name == "nt" and override.startswith("~\\")):
+        override = os.fspath(Path.home()) + os.sep + override[2:]
+    elif override.startswith("file://"):
+        try:
+            url = URL(override)
+        except ValueError as exc:
+            raise ConfigError(f"Invalid Pi agent directory: {override}") from exc
+        host = url.hostname
+        encoded = url.pathname.lower()
+        if "%2f" in encoded or (
+            os.name == "nt" and "%5c" in encoded or os.name != "nt" and host
+        ):
+            raise ConfigError(f"Invalid Pi agent directory: {override}")
+        override = (
+            url2pathname(f"//{host}{url.pathname}" if host else url.pathname)
+            if os.name == "nt"
+            else unquote(url.pathname, errors="strict")
+        )
+    return _node_absolute_path(override)
+
+
 def dsh_home(configured: str | Path | None = None) -> Path:
     """Return the native DeepSeek Harness home as an absolute path.
 
@@ -114,6 +152,10 @@ def dsh_absolute_path(path: str | Path) -> Path:
     Keep symlink spelling. POSIX Node collapses a double leading slash,
     unlike Python's ``normpath``; Windows retains its native UNC spelling.
     """
+    return _node_absolute_path(path)
+
+
+def _node_absolute_path(path: str | Path) -> Path:
     candidate = Path(path)
     if not candidate.is_absolute():
         candidate = current_dir() / candidate
