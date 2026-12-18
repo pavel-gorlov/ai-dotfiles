@@ -16,12 +16,14 @@ The translation is deliberately conservative:
   e.g. ``Bash(git *)``) has **no** Codex equivalent — Codex matches on the
   tool *name* via ``matcher`` — so it is dropped. The guard script itself
   should self-filter (the ``if`` was a Claude-side optimisation);
-* ``$CLAUDE_PROJECT_DIR`` in a command becomes a **relative** path. Codex
+* ``$CLAUDE_PROJECT_DIR`` in a project command becomes a **relative** path. Codex
   injects no project-root variable — it spawns each hook with the session
   root as the working directory instead — so the variable is dropped rather
   than substituted. The referenced scripts live in ``.claude/hooks/``
   (materialised for the Claude target), so a Codex-only project must also keep
-  those scripts available.
+  those scripts available. Global hooks that invoke a script shipped by
+  their domain use the catalog path. Global hooks that invoke a domain
+  executable by name use its installed shim, independently of ``PATH``.
 
 Portability note: on Windows Codex runs a hook through ``COMSPEC``
 (``cmd.exe``), not a POSIX shell, so a ``.sh`` script referenced by bare path
@@ -38,9 +40,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import shlex
 from pathlib import Path
 from typing import Any
 
+from ai_dotfiles.core import paths
 from ai_dotfiles.core.errors import ConfigError, LinkError
 from ai_dotfiles.core.settings_merge import load_fragment
 
@@ -221,8 +226,31 @@ def translate_hooks(
     return codex, skipped
 
 
+def _bind_global_commands(groups: list[dict[str, Any]], domain: Path) -> None:
+    """Resolve domain-owned executables without relying on the session cwd."""
+    for group in groups:
+        for handler in group["hooks"]:
+            command = handler["command"]
+            match = re.match(r"[A-Za-z0-9_./-]+(?=\s|$)", command)
+            if match is None:
+                continue
+            executable = match[0]
+            name = Path(executable).name
+            if executable == f".claude/hooks/{name}":
+                target = domain / "hooks" / name
+                if not target.is_file():
+                    continue
+            elif executable == name and (domain / "bin" / name).is_file():
+                target = paths.bin_dir() / name
+            else:
+                continue
+            handler["command"] = (
+                shlex.quote(str(target.absolute())) + command[match.end() :]
+            )
+
+
 def build_codex_hooks(
-    fragment_paths: list[tuple[str, Path]],
+    fragment_paths: list[tuple[str, Path]], *, global_scope: bool = False
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[str]]]:
     """Assemble Codex hooks from every domain ``settings.fragment.json``.
 
@@ -238,6 +266,8 @@ def build_codex_hooks(
             continue
         translated, skipped = translate_hooks(hooks)
         for event, groups in translated.items():
+            if global_scope:
+                _bind_global_commands(groups, path.parent)
             codex.setdefault(event, []).extend(groups)
         if skipped:
             skipped_by_domain[domain_name] = skipped
@@ -325,7 +355,10 @@ def write_codex_hooks(
         ConfigError: if an existing ``hooks.json`` is malformed.
         LinkError: if the file cannot be written.
     """
-    domain_hooks, skipped_by_domain = build_codex_hooks(fragment_paths)
+    domain_hooks, skipped_by_domain = build_codex_hooks(
+        fragment_paths,
+        global_scope=codex_dir.absolute() == paths.codex_home().absolute(),
+    )
     path = hooks_path(codex_dir)
     existing_hooks = _load_hooks_file(path)
     prev_sigs = _load_ownership(codex_dir)
@@ -376,7 +409,10 @@ def hooks_state(codex_dir: Path, fragment_paths: list[tuple[str, Path]]) -> str:
 
     Returns ``absent`` / ``missing`` / ``stale`` / ``ok``.
     """
-    expected, _ = build_codex_hooks(fragment_paths)
+    expected, _ = build_codex_hooks(
+        fragment_paths,
+        global_scope=codex_dir.absolute() == paths.codex_home().absolute(),
+    )
     expected_sigs = {
         _group_signature(event, group)
         for event, groups in expected.items()

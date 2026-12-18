@@ -1,6 +1,7 @@
 """Emit domain hooks to Codex ``.codex/hooks.json`` (translate/write/strip)."""
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -96,6 +97,59 @@ def test_handlers_differing_only_by_the_dropped_guard_collapse() -> None:
         }
     )
     assert len(codex["PreToolUse"][0]["hooks"]) == 1
+
+
+def test_global_hooks_run_outside_project_without_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = tmp_path / "dotfiles with spaces"
+    codex_dir = tmp_path / "codex"
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_dir))
+    monkeypatch.setenv("AI_DOTFILES_HOME", str(storage))
+    domain = storage / "catalog" / "dom"
+    fragment = domain / "settings.fragment.json"
+    _fragment(
+        fragment,
+        _CLAUDE_HOOKS
+        | {
+            "PostToolUse": [
+                {"hooks": [{"type": "command", "command": "check argument"}]}
+            ]
+        },
+    )
+    for executable in (
+        domain / "hooks/x.sh",
+        domain / "bin/check",
+        storage / "bin/check",
+    ):
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        executable.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\n')
+        executable.chmod(0o755)
+    pairs = [("dom", fragment)]
+
+    old_hooks, _ = codex_hooks.build_codex_hooks(pairs)
+    codex_dir.mkdir()
+    config = codex_dir / "hooks.json"
+    config.write_text(json.dumps({"hooks": old_hooks}))
+    assert codex_hooks.hooks_state(codex_dir, pairs) == "stale"
+
+    config.unlink()
+    codex_hooks.write_codex_hooks(codex_dir, pairs)
+    assert codex_hooks.hooks_state(codex_dir, pairs) == "ok"
+    hooks = json.loads(config.read_text())["hooks"]
+    for event, expected_args in (("PreToolUse", []), ("PostToolUse", ["argument"])):
+        command = hooks[event][0]["hooks"][0]["command"]
+        run = subprocess.run(
+            ["/bin/sh", "-c", command],
+            cwd=project,
+            env={"PATH": "/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert run.stdout.splitlines() == [str(project.resolve()), *expected_args]
 
 
 def test_write_creates_reports_skips_and_strips(tmp_path: Path) -> None:
