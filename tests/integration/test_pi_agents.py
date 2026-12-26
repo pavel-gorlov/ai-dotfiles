@@ -1,0 +1,169 @@
+"""Acceptance gate for named Pi roles in a disposable two-scope installation."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.integration.test_pi_agent_install import EXTENSION, REGISTRY, invoke
+from tests.integration.test_pi_agent_runtime import provider, run_pi  # noqa: F401
+
+
+@pytest.fixture
+def installed(
+    tmp_project: Path,
+    tmp_storage: Path,
+    tmp_claude_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Path, Path, Path]:
+    monkeypatch.chdir(tmp_project)
+    profile = tmp_claude_home / "isolated profile"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(profile))
+    catalog = tmp_storage / "catalog"
+    for scope, root, manifest, flags, packages in [
+        (
+            "user",
+            catalog,
+            tmp_storage / "global.json",
+            ["-g"],
+            ["skill:orchestrate", "agent:team-lead", "agent:git-workflow-assistant"],
+        ),
+        (
+            "project",
+            catalog / "suite",
+            tmp_project / "ai-dotfiles.json",
+            [],
+            ["@suite"],
+        ),
+    ]:
+        skill = root / "skills/orchestrate"
+        (skill / "references").mkdir(parents=True)
+        (skill / "references/runner.md").write_text("Worker instructions")
+        (skill / "SKILL.md").write_text(
+            "---\nname: orchestrate\ndescription: Coordinate.\n---\n"
+            f"PRELOAD_{scope} Read ./references/runner.md"
+        )
+        agents = root / "agents"
+        agents.mkdir()
+        (agents / "team-lead.md").write_text(
+            "---\nname: team-lead\ndescription: Lead\nskills: [orchestrate]\n"
+            f"model: opus\ntools: [read, ai_dotfiles_agent]\n---\nLEAD_{scope}"
+        )
+        (agents / "git-workflow-assistant.md").write_text(
+            "---\nname: git-workflow-assistant\ndescription: Check changes\n"
+            f"model: sonnet\ntools: [read, bash]\n---\nGIT_{scope}"
+        )
+        if scope == "project":
+            (root / "domain.json").write_text('{"name":"suite"}')
+        manifest.write_text(json.dumps({"targets": ["pi"], "packages": packages}))
+        invoke("install", *flags)
+        invoke("install", *flags)
+        invoke("reconcile", *flags, "--check", "--strict")
+    (profile / "trust.json").write_text(json.dumps({str(tmp_project.resolve()): True}))
+    (tmp_project / "AGENTS.md").write_text("PROJECT_SENTINEL")
+    (profile / "APPEND_SYSTEM.md").write_text("PROFILE_SENTINEL")
+    return tmp_project, profile, catalog
+
+
+@pytest.mark.parametrize(
+    "scope,worker",
+    [
+        ("user", "git-workflow-assistant"),
+        ("project", "git-workflow-assistant"),
+        ("project", "team-lead"),
+        ("user", "missing-skill"),
+        ("user", None),
+    ],
+)
+def test_named_roles(
+    scope: str,
+    worker: str | None,
+    installed: tuple[Path, Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],  # noqa: F811
+) -> None:
+    project, profile, catalog = installed
+    binary = shutil.which(os.environ.get("PI_BIN", "pi"))
+    assert binary, "Set PI_BIN to Pi 1.6.1"
+    version = subprocess.check_output(
+        [binary, "--version"],
+        text=True,
+        timeout=15,
+        env={
+            "HOME": str(profile.parent),
+            "PATH": os.environ["PATH"],
+            "PI_CODING_AGENT_DIR": str(profile),
+            "PI_OFFLINE": "1",
+        },
+    )
+    assert version.strip() == "1.6.1"
+    url, requests, params = provider
+    params.update(name="team-lead", task="Coordinate review")
+    skill = (catalog if scope == "user" else catalog / "suite") / "skills/orchestrate"
+    if scope == "project":
+        params["scope"] = scope
+    if worker == "missing-skill":
+        (skill / "SKILL.md").unlink()
+    elif worker is None:
+        params["name"] = "git-workflow-assistant"
+    else:
+        params["worker"] = worker
+    output = run_pi(project, profile, url)
+    assert requests, output[-1500:]
+    assert all(r["model"] == "fixture" for r in requests)
+    assert not list(profile.parent.glob("ai-dotfiles-agent-*"))
+    parent = json.dumps(requests[0])
+    for marker in ["PROJECT_SENTINEL", "PROFILE_SENTINEL", "PARENT_HISTORY"]:
+        assert marker in parent
+        assert all(marker not in json.dumps(r) for r in requests[1:-1])
+    if worker == "missing-skill":
+        assert len(requests) == 2 and "SKILL.md" in json.dumps(requests[1])
+        return
+    assert "child-result" in json.dumps(requests[-1]["messages"][-1])
+    if worker is None:
+        assert len(requests) == 3
+        assert "GIT_user" in json.dumps(requests[1])
+        return
+    lead = json.dumps(requests[1])
+    assert f"LEAD_{scope}" in lead
+    assert f"PRELOAD_{scope} Read ./references/runner.md" in lead
+    assert f"Resolve relative paths against {skill}" in lead
+    if worker == "team-lead":
+        assert len(requests) == 4
+        assert "same-scope worker" in json.dumps(requests[2])
+        return
+    assert len(requests) == 5, requests[2]["messages"][-1]
+    child = requests[2]
+    assert [t["function"]["name"] for t in child["tools"]] == ["read"]
+    assert f"GIT_{scope}" in json.dumps(child) and "worker brief" in json.dumps(child)
+    for marker in ["PRELOAD_", "LEAD_", "Coordinate review"]:
+        assert marker not in json.dumps(child)
+    assert "child-result" in json.dumps(requests[3]["messages"][-1])
+
+
+def test_retire_agents(installed: tuple[Path, Path, Path]) -> None:
+    project, profile, _ = installed
+    local = project / ".pi"
+    for root in (local, profile):
+        (root / "extensions/private.js").write_text("// private")
+    for root, flags, packages in [
+        (local, [], ["@suite"]),
+        (
+            profile,
+            ["-g"],
+            ["agent:team-lead", "agent:git-workflow-assistant", "skill:orchestrate"],
+        ),
+    ]:
+        invoke("remove", *flags, *packages)
+        for _ in range(2):
+            invoke("reconcile", *flags)
+            assert not (root / REGISTRY).exists()
+            assert not (root / EXTENSION).exists()
+            assert (root / "extensions/private.js").read_text() == "// private"
+        if root == local:
+            assert (profile / REGISTRY).is_file() and (profile / EXTENSION).is_file()

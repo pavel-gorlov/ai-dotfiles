@@ -163,7 +163,7 @@ in both scopes.
 | Catalog element | Claude Code | Codex CLI | DSH | Pi |
 |-----------------|-------------|-----------|-----|----|
 | `commit` skill from `@gitflow` | `.claude/skills/commit/` → symlink/copy | `.agents/skills/commit/` — generated `SKILL.md` + copied support | `.dsh/skills/commit/` — whole native bundle, link/copy | `skills/commit/` — whole bundle symlink |
-| `agent:reviewer` | `.claude/agents/reviewer.md` → symlink/copy | `.codex/agents/reviewer.toml` | Named stock child tool `ai_dotfiles_agent_reviewer` | Skipped |
+| `agent:reviewer` | `.claude/agents/reviewer.md` → symlink/copy | `.codex/agents/reviewer.toml` | Named stock child tool `ai_dotfiles_agent_reviewer` | `ai_dotfiles_agent` with `name: reviewer` |
 | Rules | `.claude/rules/<name>.md` | [Codex rule classes](#codex-rule-support) | Shared always-on blocks or DSH-only literal sections; path gaps reported | Skipped |
 | Command hooks | `.claude/settings.json` | `.codex/hooks.json` (twin events; `if` dropped) | Combined owned `hooks.json`, seven native events | `extensions/ai-dotfiles-hooks.js` for supported hooks |
 | `settings.fragment.json` | Deep merge | Managed config, hooks and bounded exec rules | Supported env + exact whole-tool deny/ask; other fields reported | Supported hooks |
@@ -263,6 +263,7 @@ Use the same profile when installing and starting Pi.
 | Profile path | What ai-dotfiles manages |
 |--------------|--------------------------|
 | `skills/<name>/` | Symlinks to complete catalog skill bundles |
+| `extensions/ai-dotfiles-agents.js` and `ai-dotfiles/agents.json` | Agent tool and user role registry |
 | `extensions/ai-dotfiles-hooks.js` | The bridge for supported `@gitflow` and `@taskmanager` hooks |
 | `mcp.json` | Selected domains' stdio and Streamable HTTP server entries |
 | `.ai-dotfiles-ownership.json` | The inventory used to refresh and retire these resources |
@@ -307,6 +308,59 @@ enabled, run `pi mcp list --json` to check the expected server's `scope`,
 connection `state` and any reported `errors`.
 [Pi MCP configuration](https://raw.githubusercontent.com/earendil-works/pi/v1.6.1/packages/coding-agent/docs/mcp.md)
 
+### Calling catalog agents in Pi
+
+For Pi 1.6.1, select roles directly or install a domain that contains them.
+This example assumes standalone catalog entries with the names below and
+`orchestrate` listed in the `skills` of `team-lead`. Select every declared
+skill in the same scope as its agent.
+
+```bash
+# With the global Pi target enabled
+ai-dotfiles add -g skill:orchestrate agent:team-lead agent:git-workflow-assistant
+ai-dotfiles reconcile -g --check
+
+# In a Pi project with the same roles
+ai-dotfiles add skill:orchestrate agent:team-lead agent:git-workflow-assistant
+ai-dotfiles reconcile --check
+```
+
+Start a fresh Pi session with extensions enabled and an active model.
+Ask Pi to call the `ai_dotfiles_agent` tool with one of these argument objects.
+Omitting `scope` selects the user profile. Review and trust the project before
+selecting `project` explicitly from its root.
+
+```json
+{"name":"git-workflow-assistant","task":"Summarize the staged changes."}
+```
+
+```json
+{"name":"team-lead","scope":"project","task":"Ask git-workflow-assistant in project scope to summarize the staged changes. Return its findings."}
+```
+
+Each child inherits the working directory and active provider/model. Pi
+loads the role prompt and the full declared skills with their bundle paths.
+It omits parent history, ambient instructions, MCP and unrelated extensions.
+Children share the filesystem. Only a directly called `team-lead` can invoke
+a same-scope worker. Each project call must include `"scope":"project"`.
+The worker returns its answer to the lead, which replies to the caller.
+Keep each task brief within 32,768 characters.
+
+Pi accepts named roles with a description and a nonempty prompt.
+`model` may be `inherit`, `opus`, `sonnet` or `haiku`. All inherit the active
+model. Tool lists narrow the caller's grants to `read`, `bash`, `edit`,
+`write`, `grep`, `find` and `ls`. Include `ai_dotfiles_agent` in the
+lead's list and the parent allowlist for delegation. Unsupported fields,
+unsupported tools, duplicate role names and missing skills block installation.
+
+If the tool is missing, check extension discovery and `--tools`. For a changed
+skill or missing registry, run `ai-dotfiles status` and `ai-dotfiles reconcile`
+(add `-g` for the user profile). Inspect ownership conflicts before replacing
+any files. Remove both standalone roles with
+`ai-dotfiles remove agent:team-lead agent:git-workflow-assistant` or add
+`-g` for global removal. For domain roles remove the enclosing domain.
+Removing the last role retires the managed registry and extension in that scope.
+
 ### Pi project installation
 
 With `@gitflow` in your catalog and Pi installed separately, run these
@@ -329,6 +383,7 @@ and you want both targets. `@gitflow` provides the `commit` skill.
 | Project path | What ai-dotfiles installs |
 |--------------|--------------------------|
 | `.pi/skills/<name>/` | A symlink to the complete catalog skill bundle, including its references and scripts, regardless of `link_mode` |
+| `.pi/extensions/ai-dotfiles-agents.js` and `.pi/ai-dotfiles/agents.json` | Agent tool and project role registry |
 | `.pi/extensions/ai-dotfiles-hooks.js` | A bridge for the supported `@gitflow` and `@taskmanager` hooks |
 | `.pi/mcp.json` | Owned MCP server entries from installed domains for stdio or Streamable HTTP |
 
@@ -337,12 +392,12 @@ or retire. Replacing an owned symlink or generated extension, editing a
 managed MCP entry, or colliding with a user-owned name causes a conflict.
 For managed changes, edit the catalog source and run `ai-dotfiles reconcile`.
 To disable the target, remove `"pi"` from `targets` and run the same command.
-The managed `.gitignore` block covers owned Pi links, generated hooks, the
+The managed `.gitignore` block covers owned Pi links, generated hooks and agent files, the
 ownership file and fully generated MCP configuration. It keeps user-authored
 skills and shared MCP files visible to Git.
 
-Catalog agents and rules appear as `[SKIPPED] Pi`. The adapter covers catalog
-skills, the supported hooks and MCP entries. Claude permissions, other
+Catalog rules appear as `[SKIPPED] Pi`. The adapter covers catalog
+agents, skills, the supported hooks and MCP entries. Claude permissions, other
 settings, arbitrary hooks and local Claude migration are outside its scope.
 The bridge runs on model tool events in a trusted Pi session. For example,
 the Taskmanager collision check can block a model Bash call and the Gitflow

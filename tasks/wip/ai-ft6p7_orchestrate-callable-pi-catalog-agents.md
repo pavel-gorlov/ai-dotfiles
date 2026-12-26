@@ -59,9 +59,9 @@ Process: existing pytest and quality checks suffice.
 
 ## Acceptance criteria
 
-- [ ] All subtasks accepted in dependency order with one commit each.
-- [ ] Both agents and bounded delegation pass on Pi 1.6.1 with zero native skips.
-- [ ] Full regression suite and docs pass review before final PR.
+- [x] All subtasks accepted in dependency order with one commit each.
+- [x] Both agents and bounded delegation pass on Pi 1.6.1 with zero native skips.
+- [x] Full regression suite and docs pass review before final PR.
 
 ## Journal
 
@@ -123,3 +123,33 @@ Process: existing pytest and quality checks suffice.
   including missing preload and denied coordinator recursion. POSIX abort
   cleanup verified. Windows tree cleanup not exercised. Next native owner
   fixture must use a pinned provider, both named roles and live resources.
+
+- **Phase 2 → Phase 3.** Fresh sweep on aa4027f. Phase-three direct task
+  under tasks/backlog/ai-ft6p7, parent, epic, both accepted decisions and
+  standing ci-infra-retry rule. git diff --stat 638cbe8..HEAD scoped to
+  README, builtin skill, native agent test, pi_install.py and pi_agents.js
+  exited 0 (400 additions, 58 deletions across install and dispatch).
+  Updated the stale baseline and attached read-only implementation paths.
+  No missing design or open decision.
+
+- **ai-gc0yb native hold → scoped correction.** Pinned native project
+  team-lead → git-workflow-assistant failed before worker launch. The local
+  provider captured Project is not trusted on request 3 of 4 instead of 5.
+  --no-approve is required for child isolation, so no change to approvals.
+  The same trusted project grant may travel only within the managed launch
+  contract as already approved by decisions 2 and 3. Added the runtime path
+  to write scope after the earlier writer released it. Re-run both gates.
+
+- **ai-gc0yb → local source gate.** Role and runtime gate 20 passed on
+  Pi 1.6.1 with zero skips, including current model IDs, profile sentinel
+  absence and trusted project delegation. Pinned named-role run separately
+  6 passed. Local review confirmed docs and isolated trust behavior.
+  Full suite covered in disjoint groups: 396 e2e through vendor_mattpocock,
+  31 vendor_meta (unique real catalog clone, fsck verified, test-local
+  insteadOf for printingpress), 71 remaining e2e and 2364 integration/unit.
+  Total 2862 individual passes. Isolated Python environment includes ada_url
+  and PyYAML for env-clearing subprocesses. Coverage run separately pending
+  due to repeated upstream downloads. Ruff, Black, mypy src, node --check,
+  diff check and wheel resource verification clean. No live install or push.
+
+- **Local gate → source cut.** Five ordered implementation commits through 507ae0c. Both pinned runtime and acceptance suites passed, zero skips. Disjoint regression evidence 2862 passed, static docs peer review clean. Keep WIP until delivery is verified.
