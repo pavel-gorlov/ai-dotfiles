@@ -276,10 +276,33 @@ def test_bounded_dispatch(
 HARNESS = """
 import {readFileSync,writeFileSync,existsSync} from "node:fs";
 import assert from "node:assert/strict";
-const source = readFileSync(process.env.EXTENSION,"utf8").replace(
+import {join} from "node:path";
+let source = readFileSync(process.env.EXTENSION,"utf8").replace(
   'import { getAgentDir } from "@earendil-works/pi-coding-agent";',
   'const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;'
 );
+if (process.env.CASE.startsWith("windows")) {
+  source = source.replaceAll("process.platform", '"win32"').replace(
+    'import { execFile, spawn } from "node:child_process";',
+    'import { spawn } from "node:child_process"; const execFile = globalThis.fakeKill;'
+  );
+  globalThis.fakeKill = (file,args,options,done)=>{
+    assert.equal(file,join(process.env.SystemRoot,"System32","taskkill.exe"));
+    const lead = readFileSync(marker+".lead","utf8");
+    assert.deepEqual(args,["/PID",lead,"/T","/F"]);
+    assert.ok(!options.shell);
+    if (process.env.CASE === "windows-error") {
+      done(new Error("taskkill unavailable"));
+      return;
+    }
+    process.kill(Number(readFileSync(marker)),"SIGKILL");
+    process.kill(Number(lead),"SIGKILL");
+    setTimeout(()=>{
+      assert.ok(existsSync(readFileSync(marker+".config","utf8")));
+      done(null);
+    },100);
+  };
+}
 const {default:activate} = await import("data:text/javascript;base64,"+
   Buffer.from(source).toString("base64"));
 const config = process.env.AI_DOTFILES_PI_CHILD;
@@ -293,10 +316,17 @@ const pi = {
 };
 const ctx = {isProjectTrusted:()=>false,
   cwd:process.cwd(), model:{provider:"local",id:"fixture"}};
+const cancelling = ["cancel","windows","windows-error"].includes(process.env.CASE);
 if (config) {
-  if (process.env.CASE === "cancel") {
+  if (cancelling) {
     activate(pi);
-    if (JSON.parse(readFileSync(config)).depth === 1) {
+    if (process.env.CASE === "windows-error") {
+      writeFileSync(marker+".lead",String(process.pid));
+      writeFileSync(marker,String(process.pid));
+      setInterval(()=>{},1000);
+    } else if (JSON.parse(readFileSync(config)).depth === 1) {
+      writeFileSync(marker+".lead",String(process.pid));
+      writeFileSync(marker+".config",config);
       await tool.execute("w",{name:"check",task:"work"},null,null,ctx);
     } else {
       assert.equal(tool,undefined);
@@ -317,10 +347,11 @@ if (config) {
 } else {
   activate(pi);
   const controller = new AbortController();
-  const name = process.env.CASE === "cancel" ? "team-lead" : "check";
+  const name = cancelling && process.env.CASE !== "windows-error"
+    ? "team-lead" : "check";
   const result = tool.execute("t",{name,task:"check"},
     controller.signal,null,ctx);
-  if(process.env.CASE==="cancel") {
+  if(cancelling) {
     const poll = setInterval(()=>{
       if(existsSync(marker)){
         clearInterval(poll);
@@ -329,13 +360,15 @@ if (config) {
     },20);
   }
   await assert.rejects(result,new RegExp(process.env.EXPECT));
-  if(process.env.CASE==="cancel"){
-    const pid = Number(readFileSync(marker));
+  if(cancelling){
+    for(const file of [marker,marker+".lead"]){
+    const pid = Number(readFileSync(file));
     for(let i=0;i<50;i++){
       try {process.kill(pid,0);} catch {break;}
       await new Promise(resolve=>setTimeout(resolve,20));
     }
     assert.throws(()=>process.kill(pid,0),{code:"ESRCH"});
+    }
   }
 }
 """
@@ -346,6 +379,8 @@ if (config) {
     [
         ("fallback", "fallback refused"),
         ("cancel", "aborted"),
+        ("windows", "aborted"),
+        ("windows-error", "tree cancellation failed"),
         ("failure", "synthetic child failure"),
     ],
 )
@@ -364,6 +399,9 @@ def test_child_cleanup(
         env={
             "HOME": str(profile.parent),
             "TMPDIR": str(profile.parent),
+            "TEMP": str(profile.parent),
+            "TMP": str(profile.parent),
+            "SystemRoot": os.environ.get("SYSTEMROOT", str(profile.parent)),
             "PI_CODING_AGENT_DIR": str(profile),
             "EXTENSION": str(profile / "extensions/ai-dotfiles-agents.js"),
             "CASE": case,
