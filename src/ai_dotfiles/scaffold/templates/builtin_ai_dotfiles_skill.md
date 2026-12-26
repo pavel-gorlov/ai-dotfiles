@@ -324,6 +324,11 @@ model. Tool lists narrow the caller's grants to `read`, `bash`, `edit`,
 lead's list and the parent allowlist for delegation. Unsupported fields,
 unsupported tools, duplicate role names and missing skills block installation.
 
+When the managed Taskmanager `tm-collision-check` hook is active in the user
+profile or project of a trusted session, Pi withholds Bash from all delegated
+agents, including their descendants. Isolated children cannot run the parent's
+check. After removing the hook, run `/reload` in Pi to refresh tool access.
+
 If the tool is missing, check extension discovery and `--tools`. For a changed
 skill or missing registry, run `ai-dotfiles status` and `ai-dotfiles reconcile`
 (add `-g` for the user profile). Inspect ownership conflicts before replacing

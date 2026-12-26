@@ -21,6 +21,26 @@ function digest(data) {
   return createHash("sha256").update(data).digest("hex");
 }
 
+// Isolated children cannot replay the trusted session's PreToolUse bridge.
+// Read only managed metadata, never import or execute a discovered extension.
+function restrictBash(root) {
+  let owner;
+  try {
+    owner = JSON.parse(regular(join(root, ".ai-dotfiles-ownership.json")));
+  } catch (error) {
+    return error.code !== "ENOENT";
+  }
+  if (!owner.hooks) return false;
+  try {
+    const bridge = regular(join(root, "extensions", "ai-dotfiles-hooks.js"));
+    if (digest(bridge) !== owner.hooks.sha256) return true;
+    const header = /\nconst handlers = (.+?);\n/s.exec(bridge.toString("utf8"));
+    return !header || JSON.parse(header[1]).some(handler => handler.id === "tm-collision-check");
+  } catch {
+    return true;
+  }
+}
+
 function readRole(root, scope, name) {
   const ownership = JSON.parse(regular(join(root, ".ai-dotfiles-ownership.json")));
   const registry = regular(join(root, "ai-dotfiles", "agents.json"));
@@ -129,7 +149,7 @@ async function runChild(args, cwd, task, signal, config) {
   }
 }
 
-async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent) {
+async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent, denyBash) {
   const depth = parent ? parent.depth + 1 : 1;
   const active = pi.getActiveTools();
   if (parent && (parent.depth !== 1 || parent.name !== "team-lead" ||
@@ -162,6 +182,7 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent)
   }
   const coordinator = depth === 1 && name === "team-lead";
   const tools = active.filter(tool =>
+    !(denyBash && tool === "bash") &&
     (builtins.includes(tool) || (coordinator && tool === toolName)) &&
     (!parent || parent.tools.includes(tool)) &&
     (role.tools === null || role.tools.includes(tool)));
@@ -197,6 +218,15 @@ export default function activate(pi) {
   pi.events.emit(channel, claim);
   if (claim.taken) return;
   pi.events.on(channel, other => { other.taken = true; });
+  // A loaded handler stays active until reload, even after package removal.
+  let denyBash = false;
+  function checkPolicy(ctx) {
+    if (!parent && ctx.isProjectTrusted()) {
+      denyBash ||= restrictBash(getAgentDir()) || restrictBash(join(ctx.cwd, ".pi"));
+    }
+    return denyBash;
+  }
+  if (!parent) pi.on("session_start", (_, ctx) => { checkPolicy(ctx); });
   pi.registerTool({
     name: toolName,
     label: "Pi catalog agent",
@@ -210,6 +240,7 @@ export default function activate(pi) {
         scope: { type: "string", enum: ["user", "project"] },
       },
     },
-    execute: (_id, params, signal, _update, ctx) => dispatch(pi, params, signal, ctx, parent),
+    execute: (_id, params, signal, _update, ctx) =>
+      dispatch(pi, params, signal, ctx, parent, checkPolicy(ctx)),
   });
 }
