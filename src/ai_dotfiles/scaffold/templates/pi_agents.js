@@ -50,7 +50,7 @@ function readRole(root, scope, name) {
     }
     sections.push(`Skill ${skill.name}. Resolve relative paths against ${skill.root}:\n${skill.text}`);
   }
-  return { role, extension, prompt: sections.join("\n\n") };
+  return { role, extension, registryHash: digest(registry), prompt: sections.join("\n\n") };
 }
 
 function childArgs(model, tools, extension) {
@@ -141,9 +141,20 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent)
       !["user", "project"].includes(scope)) {
     throw new Error("Expected an installed name, task of 1–32768 characters and user/project scope");
   }
-  if (scope === "project" && !ctx.isProjectTrusted()) throw new Error("Project is not trusted");
-  const root = scope === "user" ? getAgentDir() : join(ctx.cwd, ".pi");
-  const { role, extension, prompt } = readRole(root, scope, name);
+  // --no-approve keeps ambient project resources disabled in the coordinator.
+  // Its private config grants only the registry the trusted caller selected.
+  const cwd = realpathSync(ctx.cwd);
+  if (scope === "project" && (parent ? parent.trustedRoot !== cwd : !ctx.isProjectTrusted())) {
+    throw new Error("Project is not trusted");
+  }
+  const root = scope === "user" ? getAgentDir() : join(cwd, ".pi");
+  if (scope === "project" && realpathSync(root) !== root) {
+    throw new Error("Unexpected Pi project directory");
+  }
+  const { role, extension, registryHash, prompt } = readRole(root, scope, name);
+  if (parent && scope === "project" && parent.registryHash !== registryHash) {
+    throw new Error("Project registry changed during delegation");
+  }
   if (!ctx.model) throw new Error("No active Pi model");
   const { provider, id } = ctx.model;
   if (parent && (parent.provider !== provider || parent.id !== id)) {
@@ -162,6 +173,7 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent)
     writeFileSync(guard, extension);
     writeFileSync(config, JSON.stringify({
       provider, id, tools, prompt, name, scope, depth, cwd: ctx.cwd,
+      ...(coordinator && scope === "project" ? { trustedRoot: cwd, registryHash } : {}),
     }));
     const args = childArgs(ctx.model, tools, guard);
     const text = await runChild(args, ctx.cwd, task, signal, config);

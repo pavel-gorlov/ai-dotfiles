@@ -66,7 +66,7 @@ Reconciliation supports Codex, DSH and Pi in both scopes.
 
 - `ai-dotfiles migrate [--to codex] [--dry-run]` — migrate **LOCAL** (hand-authored, non-catalog) `.claude/` skills/agents/rules to Codex. A skill is a relative symlink `.agents/skills/<name>` → `../../.claude/skills/<name>` when its raw `SKILL.md` is within Codex's 1024-char `description` cap and the name is valid hyphen-case (auto-fresh, no drift); otherwise it is rendered with the first-sentence trim. Agents render to `.codex/agents/<name>.toml`; rules dispatch like catalog rules (synthetic `rule-<name>` skill or `AGENTS.md` block). `CLAUDE.md` stays the canonical instruction file — migrate points Codex at it via `project_doc_fallback_filenames` in `.codex/config.toml` (no rendered copy, no symlink). User-authored `.mcp.json` servers (not domain-owned) are copied to `[mcp_servers]`. Provenance is recorded in `.codex/.ai-dotfiles-local.json` so `install --prune` keeps migrated artefacts. `--dry-run` plans and classifies (MECHANICAL / REFACTOR) and lists Claude-only surfaces, writing nothing.
 - `ai-dotfiles migrate --to dsh [--dry-run] [--strict]` — classify local skills/agents/rules, compatible on-demand commands, raw settings/hooks and user MCP as MECHANICAL / REFACTOR / MANUAL. Preserves whole skills and originals, excludes catalog links/copies, and records `.dsh/ai-dotfiles/local.json`. Unsupported contributions are reported and skipped by default; `--strict` refuses them. Source-custody and uncertain original-ownership failures remain fatal. No `-g` migration.
-- `ai-dotfiles reconcile [--check] [--strict]` — refresh Codex/DSH catalog and local-origin resources and Pi catalog resources, including owned retirement. `--check` writes nothing and exits nonzero on drift. `--strict` makes isolated source/adaptation errors fatal for Codex and DSH. Pi refuses invalid sources and ownership conflicts, and reports agents and rules as skips even with `--strict`.
+- `ai-dotfiles reconcile [--check] [--strict]` — refresh Codex/DSH catalog and local-origin resources and Pi catalog resources, including owned retirement. `--check` writes nothing and exits nonzero on drift. `--strict` makes isolated source/adaptation errors fatal for Codex and DSH. Pi refuses invalid sources and ownership conflicts, and reports rules as skips even with `--strict`.
 - `ai-dotfiles reconcile -g [--check] [--strict]` — refresh global Codex, DSH and Pi resources. Codex includes its instructions bridge and skill symlink/render cap transition. DSH scans explicit owned roots/blocks. Pi uses the configured user profile and retires owned resources after deselection.
 
 > `migrate` works whether or not `codex` is in `targets` (it is a project-local action); `reconcile` refreshes catalog artefacts only when `codex` is in `targets`, and always refreshes migrate-origin local artefacts.
@@ -234,6 +234,7 @@ Use the same profile when installing and starting Pi.
 | Profile path | What ai-dotfiles manages |
 |--------------|--------------------------|
 | `skills/<name>/` | Symlinks to complete catalog skill bundles |
+| `extensions/ai-dotfiles-agents.js` and `ai-dotfiles/agents.json` | Agent tool and user role registry |
 | `extensions/ai-dotfiles-hooks.js` | The bridge for supported `@gitflow` and `@taskmanager` hooks |
 | `mcp.json` | Selected domains' stdio and Streamable HTTP server entries |
 | `.ai-dotfiles-ownership.json` | The inventory used to refresh and retire these resources |
@@ -278,6 +279,59 @@ enabled, run `pi mcp list --json` to check the expected server's `scope`,
 connection `state` and any reported `errors`.
 [Pi MCP configuration](https://raw.githubusercontent.com/earendil-works/pi/v1.6.1/packages/coding-agent/docs/mcp.md)
 
+### Calling catalog agents in Pi
+
+For Pi 1.6.1, select roles directly or install a domain that contains them.
+This example assumes standalone catalog entries with the names below and
+`orchestrate` listed in the `skills` of `team-lead`. Select every declared
+skill in the same scope as its agent.
+
+```bash
+# With the global Pi target enabled
+ai-dotfiles add -g skill:orchestrate agent:team-lead agent:git-workflow-assistant
+ai-dotfiles reconcile -g --check
+
+# In a Pi project with the same roles
+ai-dotfiles add skill:orchestrate agent:team-lead agent:git-workflow-assistant
+ai-dotfiles reconcile --check
+```
+
+Start a fresh Pi session with extensions enabled and an active model.
+Ask Pi to call the `ai_dotfiles_agent` tool with one of these argument objects.
+Omitting `scope` selects the user profile. Review and trust the project before
+selecting `project` explicitly from its root.
+
+```json
+{"name":"git-workflow-assistant","task":"Summarize the staged changes."}
+```
+
+```json
+{"name":"team-lead","scope":"project","task":"Ask git-workflow-assistant in project scope to summarize the staged changes. Return its findings."}
+```
+
+Each child inherits the working directory and active provider/model. Pi
+loads the role prompt and the full declared skills with their bundle paths.
+It omits parent history, ambient instructions, MCP and unrelated extensions.
+Children share the filesystem. Only a directly called `team-lead` can invoke
+a same-scope worker. Each project call must include `"scope":"project"`.
+The worker returns its answer to the lead, which replies to the caller.
+Keep each task brief within 32,768 characters.
+
+Pi accepts named roles with a description and a nonempty prompt.
+`model` may be `inherit`, `opus`, `sonnet` or `haiku`. All inherit the active
+model. Tool lists narrow the caller's grants to `read`, `bash`, `edit`,
+`write`, `grep`, `find` and `ls`. Include `ai_dotfiles_agent` in the
+lead's list and the parent allowlist for delegation. Unsupported fields,
+unsupported tools, duplicate role names and missing skills block installation.
+
+If the tool is missing, check extension discovery and `--tools`. For a changed
+skill or missing registry, run `ai-dotfiles status` and `ai-dotfiles reconcile`
+(add `-g` for the user profile). Inspect ownership conflicts before replacing
+any files. Remove both standalone roles with
+`ai-dotfiles remove agent:team-lead agent:git-workflow-assistant` or add
+`-g` for global removal. For domain roles remove the enclosing domain.
+Removing the last role retires the managed registry and extension in that scope.
+
 ### Pi project target
 
 With Pi installed and `@gitflow` available in storage, run this from a new
@@ -295,19 +349,20 @@ ai-dotfiles reconcile --check --strict
 bundles into `.pi/skills/<name>/` with their scripts and references. It generates
 `.pi/extensions/ai-dotfiles-hooks.js` for the supported `@gitflow` and
 `@taskmanager` hooks and adds stdio or Streamable HTTP server entries from
-installed domains to `.pi/mcp.json`.
+installed domains to `.pi/mcp.json`. Project agents use
+`.pi/extensions/ai-dotfiles-agents.js` and `.pi/ai-dotfiles/agents.json`.
 
-`.pi/.ai-dotfiles-ownership.json` tracks managed links, the bridge and server
+`.pi/.ai-dotfiles-ownership.json` tracks agents, links, the bridge and server
 entries. The CLI refuses collisions and replaced managed resources. Edit
 catalog sources, then reinstall or reconcile. Use `ai-dotfiles remove @gitflow`
 to retire that package's owned outputs. To disable Pi for a project, remove
 `"pi"` from `targets` and run `ai-dotfiles reconcile`. Unrelated user-owned
 resources are preserved.
-The managed `.gitignore` block covers owned Pi links, generated hooks, the
+The managed `.gitignore` block covers owned Pi links, generated hooks and agent files, the
 ownership file and fully generated MCP configuration. User-authored skills
 and shared MCP files remain visible to Git.
 
-Agents and rules are reported as `[SKIPPED] Pi`. Claude settings, permission
+Rules are reported as `[SKIPPED] Pi`. Claude settings, permission
 policies and arbitrary hooks are outside the adapter's scope. The bridge
 runs the selected catalog scripts on model tool events in a trusted session.
 It can remind the model to hand off a Gitflow mutation to Codex or DSH, block
