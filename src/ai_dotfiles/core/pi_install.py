@@ -14,6 +14,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import KW_ONLY, asdict, dataclass, field
+from importlib import resources
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, cast
 
@@ -36,6 +37,7 @@ from ai_dotfiles.core.paths import (
     pi_agent_dir,
     project_manifest_path,
 )
+from ai_dotfiles.core.pi_agents import PI_AGENT_VERSION, render_registry, resolve_roles
 from ai_dotfiles.core.pi_hooks import (
     PI_HOOK_GENERATOR_VERSION,
     PiHookPlan,
@@ -58,6 +60,10 @@ _OWNERSHIP_VERSION = 1
 _PI = Path(".pi")
 _SKILLS = _PI / "skills"
 _HOOKS = _PI / "extensions" / "ai-dotfiles-hooks.js"
+_AGENT_FILES = {
+    "registry": Path("ai-dotfiles/agents.json"),
+    "extension": Path("extensions/ai-dotfiles-agents.js"),
+}
 _OWNERSHIP = _PI / ".ai-dotfiles-ownership.json"
 _LEGACY_TARGETS = {Target.CLAUDE.value, Target.CODEX.value, Target.DSH.value}
 type FileContent = bytes | str | None  # regular file, symlink, or absent
@@ -112,7 +118,7 @@ class _Skill:
 
 
 @dataclass(frozen=True)
-class _HookOwnership:
+class _GeneratedOwnership:
     sha256: str
     fingerprint: str
     generator: int
@@ -194,6 +200,7 @@ class PiPlan:
     leaves: dict[Path, _Snapshot]
     skills: dict[Path, _Skill]
     hooks: PiHookPlan | None
+    agents: dict[Path, bytes]
     mcp: PiMcpPlan | None
     changes: tuple[PiFileChange, ...]
     report: PiReport
@@ -427,18 +434,17 @@ def _bundle_sources(element: Element, catalog: Path) -> Iterator[Path]:
 
 
 def _skill_skips(element: Element, catalog: Path) -> Iterator[str]:
-    if element.type in (ElementType.AGENT, ElementType.RULE):
+    if element.type is ElementType.RULE:
         yield f"{element.raw}: no native Pi catalog adapter"
     elif element.type is ElementType.DOMAIN:
         domain = resolve_source_path(element, catalog)
-        for subdir in ("agents", "rules"):
-            location = domain / subdir
-            stamp = _lstat(location)
-            if stamp is not None and stat.S_ISDIR(stamp.mode):
-                for member in sorted(location.glob("*.md")):
-                    if member.name != "README.md" and not member.name.startswith("."):
-                        relative = member.relative_to(catalog)
-                        yield f"{relative}: no native Pi catalog adapter"
+        location = domain / "rules"
+        stamp = _lstat(location)
+        if stamp is not None and stat.S_ISDIR(stamp.mode):
+            for member in sorted(location.glob("*.md")):
+                if member.name != "README.md" and not member.name.startswith("."):
+                    relative = member.relative_to(catalog)
+                    yield f"{relative}: no native Pi catalog adapter"
 
 
 def _collect_skills(
@@ -542,12 +548,41 @@ def iter_pi_skill_pairs(
         yield Path(skill.link), project_root / path
 
 
+def _generated_entry(row: object, label: str) -> _GeneratedOwnership:
+    if not isinstance(row, dict) or row.keys() != {
+        "sha256",
+        "fingerprint",
+        "generator",
+    }:
+        raise ValueError(f"invalid {label} entry")
+    checksum, fingerprint, generator = (
+        row["sha256"],
+        row["fingerprint"],
+        row["generator"],
+    )
+    if (
+        not isinstance(checksum, str)
+        or re.fullmatch("[a-f0-9]{64}", checksum) is None
+        or not isinstance(fingerprint, str)
+        or re.fullmatch("[a-f0-9]{64}", fingerprint) is None
+        or type(generator) is not int
+        or generator <= 0
+    ):
+        raise ValueError(f"invalid {label} entry")
+    return _GeneratedOwnership(checksum, fingerprint, generator)
+
+
 def _load_ownership(
     snapshot: _Snapshot,
     layout: _PiLayout,
-) -> tuple[dict[Path, _Skill], _HookOwnership | None, PiMcpOwnership | None]:
+) -> tuple[
+    dict[Path, _Skill],
+    _GeneratedOwnership | None,
+    PiMcpOwnership | None,
+    dict[Path, _GeneratedOwnership],
+]:
     if snapshot.stamp is None:
-        return {}, None, None
+        return {}, None, None, {}
     try:
         if not isinstance(snapshot.content, bytes):
             raise ValueError("expected a regular file")
@@ -558,7 +593,7 @@ def _load_ownership(
         if (
             not isinstance(raw, dict)
             or not required <= raw.keys()
-            or not raw.keys() <= required | {"hooks", "mcp"}
+            or not raw.keys() <= required | {"hooks", "mcp", "agents"}
             or ("scope" in raw and raw["scope"] != layout.scope)
             or type(raw["version"]) is not int
             or raw["version"] != _OWNERSHIP_VERSION
@@ -604,32 +639,18 @@ def _load_ownership(
             ):
                 raise ValueError(f"invalid catalog link for {label!r}")
             result[path] = _Skill(source, link, fingerprint, generator)
-        hooks = None
-        if "hooks" in raw:
-            row = raw["hooks"]
-            if not isinstance(row, dict) or row.keys() != {
-                "sha256",
-                "fingerprint",
-                "generator",
-            }:
-                raise ValueError("invalid hooks entry")
-            checksum, fingerprint, generator = (
-                row["sha256"],
-                row["fingerprint"],
-                row["generator"],
-            )
-            if (
-                not isinstance(checksum, str)
-                or re.fullmatch("[a-f0-9]{64}", checksum) is None
-                or not isinstance(fingerprint, str)
-                or re.fullmatch("[a-f0-9]{64}", fingerprint) is None
-                or type(generator) is not int
-                or generator <= 0
-            ):
-                raise ValueError("invalid hooks entry")
-            hooks = _HookOwnership(checksum, fingerprint, generator)
+        hooks = _generated_entry(raw["hooks"], "hooks") if "hooks" in raw else None
         mcp = load_mcp_ownership(raw["mcp"]) if "mcp" in raw else None
-        return result, hooks, mcp
+        agents: dict[Path, _GeneratedOwnership] = {}
+        if "agents" in raw:
+            entries = raw["agents"]
+            if not isinstance(entries, dict) or entries.keys() != _AGENT_FILES.keys():
+                raise ValueError("invalid agent resources")
+            for key, entry in entries.items():
+                agents[layout.directory / _AGENT_FILES[key]] = _generated_entry(
+                    entry, key
+                )
+        return result, hooks, mcp, agents
     except ValueError as exc:
         raise ConfigError(
             f"Invalid Pi ownership registry {layout.ownership}: {exc}"
@@ -644,12 +665,22 @@ def iter_pi_local_paths(root: Path) -> Iterator[Path]:
     registry = _snapshot(root / _OWNERSHIP, read_file=True)
     if registry.stamp is None:
         return
-    skills, hooks, mcp = _load_ownership(registry, _PROJECT_LAYOUT)
+    skills, hooks, mcp, agents = _load_ownership(registry, _PROJECT_LAYOUT)
     yield _OWNERSHIP
     skills_dir = _lstat(root / _SKILLS)
     if skills_dir is not None and stat.S_ISDIR(skills_dir.mode):
         for path, skill in skills.items():
             if _snapshot(root / path).content == skill.link:
+                yield path
+
+    for path, owned in agents.items():
+        parent = _lstat(root / path.parent)
+        if parent is not None and stat.S_ISDIR(parent.mode):
+            data = _snapshot(root / path, read_file=True).content
+            if (
+                isinstance(data, bytes)
+                and hashlib.sha256(data).hexdigest() == owned.sha256
+            ):
                 yield path
 
     extensions = _lstat(root / _HOOKS.parent)
@@ -681,17 +712,50 @@ def _collect_hooks(
     )
 
 
-def _plan_hooks(
+def _agent_template() -> bytes:
+    template = resources.files("ai_dotfiles.scaffold.templates").joinpath(
+        "pi_agents.js"
+    )
+    try:
+        return template.read_bytes()
+    except OSError as exc:
+        raise SourceError(f"Cannot read packaged Pi agent extension: {exc}") from exc
+
+
+def _collect_agents(
+    elements: Iterable[Element],
+    catalog: Path,
+    skills: dict[Path, _Skill],
+    names: dict[str, Path],
+    layout: _PiLayout,
+) -> dict[Path, bytes]:
+    roles = resolve_roles(
+        elements,
+        catalog,
+        {name: Path(skills[path].link) for name, path in names.items()},
+    )
+    if not roles:
+        return {}
+    registry = render_registry(layout.scope, roles)
+    return {
+        layout.directory / _AGENT_FILES["registry"]: registry,
+        layout.directory / _AGENT_FILES["extension"]: _agent_template(),
+    }
+
+
+def _plan_generated(
     root: Path,
     path: Path,
-    hooks: PiHookPlan | None,
-    recorded: _HookOwnership | None,
+    content: bytes | None,
+    fingerprint: str | None,
+    generator: int,
+    recorded: _GeneratedOwnership | None,
     parents: dict[Path, _FileStamp | None],
     leaves: dict[Path, _Snapshot],
     changes: list[PiFileChange],
     drift: list[str],
-) -> _HookOwnership | None:
-    if hooks is None and recorded is None:
+) -> _GeneratedOwnership | None:
+    if content is None and recorded is None:
         return None
 
     parent = path.parent
@@ -710,16 +774,17 @@ def _plan_hooks(
     if current.stamp is not None and (recorded is None or checksum != recorded.sha256):
         raise ConfigError(f"Pi destination is foreign or was replaced: {path}")
 
-    if hooks is None:
+    if content is None:
         drift.append(f"{path} RETIRED (no longer selected)")
         if current.stamp is not None:
             changes.append(PiFileChange(path, current, None))
         return None
 
-    wanted = _HookOwnership(
-        hashlib.sha256(hooks.content).hexdigest(),
-        hooks.fingerprint,
-        PI_HOOK_GENERATOR_VERSION,
+    digest = hashlib.sha256(content).hexdigest()
+    wanted = _GeneratedOwnership(
+        digest,
+        fingerprint or digest,
+        generator,
     )
     if current.stamp is None:
         drift.append(f"{path} MISSING")
@@ -730,8 +795,8 @@ def _plan_hooks(
             drift.append(f"{path} STALE (source changed)")
         elif checksum != wanted.sha256:
             drift.append(f"{path} STALE (generated content changed)")
-    if current.content != hooks.content:
-        changes.append(PiFileChange(path, current, hooks.content))
+    if current.content != content:
+        changes.append(PiFileChange(path, current, content))
     return wanted
 
 
@@ -840,12 +905,15 @@ def _plan_pi_resources(
         parents[path] = stamp
 
     registry = _snapshot(root / layout.ownership, read_file=True)
-    recorded, recorded_hooks, recorded_mcp = _load_ownership(registry, layout)
+    recorded, recorded_hooks, recorded_mcp, recorded_agents = _load_ownership(
+        registry, layout
+    )
     storage_root = catalog.parent.absolute()
     if enabled:
         catalog = catalog.resolve()
     elements = parse_elements(list(packages)) if enabled else []
     skills, names, skipped = _collect_skills(elements, catalog, layout.skills)
+    agents = _collect_agents(elements, catalog, skills, names, layout)
     hooks = _collect_hooks(storage_root, elements, scope=layout.scope)
     mcp = _collect_mcp(packages, catalog, scope=layout.scope) if enabled else None
     changes: list[PiFileChange] = []
@@ -876,17 +944,47 @@ def _plan_pi_resources(
                 drift.append(f"{path} STALE (source changed)")
 
     _check_unmanaged_skill_names(root, layout.skills, names, recorded)
-    hook_ownership = _plan_hooks(
-        root, layout.hooks, hooks, recorded_hooks, parents, leaves, changes, drift
+    agent_ownership: dict[Path, _GeneratedOwnership] = {}
+    for agent_path in sorted(agents.keys() | recorded_agents.keys()):
+        data = agents.get(agent_path)
+        owned = _plan_generated(
+            root,
+            agent_path,
+            data,
+            None,
+            PI_AGENT_VERSION,
+            recorded_agents.get(agent_path),
+            parents,
+            leaves,
+            changes,
+            drift,
+        )
+        if owned:
+            agent_ownership[agent_path] = owned
+    hook_ownership = _plan_generated(
+        root,
+        layout.hooks,
+        hooks.content if hooks else None,
+        hooks.fingerprint if hooks else None,
+        PI_HOOK_GENERATOR_VERSION,
+        recorded_hooks,
+        parents,
+        leaves,
+        changes,
+        drift,
     )
     mcp_ownership = _plan_mcp(
         root, layout.mcp, mcp, recorded_mcp, leaves, changes, drift
     )
     has_resources = (
-        bool(skills) or hook_ownership is not None or mcp_ownership is not None
+        bool(skills)
+        or bool(agents)
+        or hook_ownership is not None
+        or mcp_ownership is not None
     )
     if (
         skills != recorded
+        or agent_ownership != recorded_agents
         or hook_ownership != recorded_hooks
         or mcp_ownership != recorded_mcp
         or (not has_resources and registry.stamp is not None)
@@ -899,6 +997,11 @@ def _plan_pi_resources(
         }
         if layout.scope == "user":
             updated_ownership["scope"] = layout.scope
+        if agent_ownership:
+            updated_ownership["agents"] = {
+                name: asdict(agent_ownership[layout.directory / path])
+                for name, path in _AGENT_FILES.items()
+            }
         if hook_ownership is not None:
             updated_ownership["hooks"] = asdict(hook_ownership)
         if mcp_ownership is not None:
@@ -910,7 +1013,7 @@ def _plan_pi_resources(
         if not drift:
             drift.append(f"{layout.ownership} STALE (no resources remain)")
 
-    resources = set(skills)
+    resources = set(skills) | agents.keys()
     if hooks is not None:
         resources.add(layout.hooks)
     if mcp_ownership is not None:
@@ -928,6 +1031,7 @@ def _plan_pi_resources(
         leaves,
         skills,
         hooks,
+        agents,
         mcp,
         tuple(changes),
         PiReport(tuple(sorted(resources)), tuple(drift), skipped),
@@ -964,11 +1068,27 @@ def _same_directory(left: Path, right: Path) -> bool:
         return False
 
 
+def _check_agent_aliases(directory: Path, peers: Iterable[Path]) -> None:
+    destinations = [directory, directory / "extensions", directory / "ai-dotfiles"]
+    for peer in peers:
+        for location in (
+            peer,
+            peer / "agents",
+            peer / "ai-dotfiles",
+            peer / "extensions",
+        ):
+            resolved = location.resolve()
+            if any(_same_directory(path.resolve(), resolved) for path in destinations):
+                raise ConfigError(f"Pi destination aliases peer directory: {location}")
+
+
 def _assert_project_profile_distinct(root: Path) -> None:
     project = (root / _PI).resolve()
     profile = pi_agent_dir().resolve()
+    _check_agent_aliases(project, [root / ".claude", root / ".codex", root / ".dsh"])
     if _same_directory(project, profile):
         raise ConfigError(f"Pi project directory aliases the user profile: {project}")
+    _check_agent_aliases(project, [profile])
 
 
 def _assert_user_profile_distinct(profile: Path, canonical: Path) -> None:
@@ -999,6 +1119,10 @@ def _assert_user_profile_distinct(profile: Path, canonical: Path) -> None:
             raise ConfigError(
                 f"Pi user skills directory aliases {target} skills: {skills}"
             )
+
+    _check_agent_aliases(canonical, peer_homes.values())
+    if current_project is not None:
+        _check_agent_aliases(canonical, [current_project / _PI])
 
 
 def _is_user_registry(path: Path) -> bool:
@@ -1523,7 +1647,7 @@ def _publish_transaction(
                 raise ConfigError(
                     f"Pi destination changed during publication: {entry.path}"
                 )
-            if beside_destination:
+            if beside_destination or validate is not None:
                 destination = item.root.path / entry.path
                 unchanged = (
                     _lstat(destination, parent=entry.parent) is None
@@ -1631,7 +1755,17 @@ def _apply_changes(
     parents = plan.parents.copy()
     _verify_directory(plan.root, parents[Path(".")], project_fd)
     root = _WriteRoot(plan.root, parents, {Path("."): project_fd})
-    _publish_transaction([(root, change) for change in changes])
+
+    def validate() -> None:
+        _assert_project_profile_distinct(plan.root)
+        changed = {change.path for change in changes}
+        for path, expected in plan.leaves.items():
+            if path not in changed:
+                root.assert_parents(path)
+                _assert_leaf(plan.root, path, expected)
+        _revalidate_pi_sources(plan)
+
+    _publish_transaction([(root, change) for change in changes], validate=validate)
 
 
 @contextmanager
@@ -1704,6 +1838,11 @@ def _revalidate_pi_sources(plan: PiPlan) -> None:
     skills, names, _ = _collect_skills(elements, plan.catalog, plan.layout.skills)
     if skills != plan.skills:
         raise ConfigError("Pi skill sources changed after preflight")
+    if (
+        _collect_agents(elements, plan.catalog, skills, names, plan.layout)
+        != plan.agents
+    ):
+        raise ConfigError("Pi agent sources changed after preflight")
     _check_unmanaged_skill_names(plan.root, plan.layout.skills, names, plan.leaves)
     if (
         _collect_hooks(plan.storage_root, elements, scope=plan.layout.scope)

@@ -1,7 +1,7 @@
 ---
 id: ai-139eg
 kind: subtask
-status: to_do
+status: done
 created_at: '2026-12-26T20:15:05+00:00'
 parent: ai-ft6p7
 context_files:
@@ -23,6 +23,16 @@ status_history:
     id: 01a2ae94-9995-7c31-ad7a-9f14a04fddcf
 - at: '2026-12-26T20:26:29+00:00'
   status: to_do
+  session:
+    harness: codex
+    id: 01a2b404-f066-79a3-bc2a-00544c4e491b
+- at: '2026-12-26T20:31:25+00:00'
+  status: wip
+  session:
+    harness: codex
+    id: 01a2b404-f066-79a3-bc2a-00544c4e491b
+- at: '2026-12-26T20:38:02+00:00'
+  status: done
   session:
     harness: codex
     id: 01a2b404-f066-79a3-bc2a-00544c4e491b
@@ -66,11 +76,17 @@ Open points: settled by ai-y6sc8 decisions 1–4. Report unsupported definitions
 
 ## Definition of done
 
-- [ ] Update tests/integration/test_pi_target.py:114,219 with valid role fixtures and owned registration assertions. Preserve foreign changes on races before replacement, ownership publication and rollback in both scopes.
+- [x] Update tests/integration/test_pi_target.py:114,219 with valid role fixtures and owned registration assertions. Preserve foreign changes on races before replacement, ownership publication and rollback in both scopes.
 
-- [ ] Exercise install, add, remove, reconcile, status, disable and repeat. Simulate symlink aliases, drift and replacement before ownership publication in both scopes.
-- [ ] Verify publish owned pi agent resources across scopes against the epic acceptance criteria and record test evidence.
+- [x] Exercise install, add, remove, reconcile, status, disable and repeat. Simulate symlink aliases, drift and replacement before ownership publication in both scopes.
+- [x] Verify publish owned pi agent resources across scopes against the epic acceptance criteria and record test evidence.
 
 ## Journal
 
 - backlog → to_do. Phase 1 sweep passed, waiting for ai-w1g7e registry contract.
+
+## Journal
+
+- **to_do → wip.** Selected after 18f99a8, clean design scope, no overlaps, claim verified. Own Pi install, DSH migration and integration fixtures only.
+
+- **wip → done.** Both scopes publish and retire owned registry and extension. Preserved isolated foreign files and concurrent replacements across replace, publication and rollback. 279 passed including pinned native Pi and loopback MCP with PI_BIN absolute. Publication tests use an injected extension fixture pending phase 2.

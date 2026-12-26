@@ -11,6 +11,9 @@ from click.testing import CliRunner, Result
 
 from ai_dotfiles.cli import cli
 
+AGENT = "---\nname: tester\ndescription: Test changes.\n---\nRun the checks."
+REGISTRY = Path(".pi/ai-dotfiles/agents.json")
+EXTENSION = Path(".pi/extensions/ai-dotfiles-agents.js")
 OWNERSHIP = Path(".pi/.ai-dotfiles-ownership.json")
 SKILLS = Path(".pi/skills")
 
@@ -22,6 +25,10 @@ def pi_project(
     tmp_claude_home: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[Path, Path]:
+    monkeypatch.setattr(
+        "ai_dotfiles.core.pi_install._agent_template",
+        lambda: b"export default function() {}",
+    )
     monkeypatch.chdir(tmp_project)
     monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
     return tmp_project, tmp_storage / "catalog"
@@ -107,11 +114,14 @@ def test_pi_add_install_remove_manage_complete_bundles_and_dependencies(
     )
     for folder, member in (("agents", "tester.md"), ("rules", "always.md")):
         (domain / folder).mkdir()
-        (domain / folder / member).write_text("Unsupported by Pi", encoding="utf-8")
+        (domain / folder / member).write_text(
+            AGENT if folder == "agents" else "Unsupported by Pi", encoding="utf-8"
+        )
 
     added = invoke("add", "@suite")
     assert "skill:base (pulled in as a dependency)" in added.output
-    assert "[SKIPPED] Pi suite/agents/tester.md" in added.output
+    assert "tester" in json.loads((project / REGISTRY).read_bytes())["roles"]
+    assert (project / EXTENSION).is_file()
     assert "[SKIPPED] Pi suite/rules/always.md" in added.output
     bundle = project / SKILLS / "primary"
     assert os.readlink(bundle) == str(source)
@@ -200,7 +210,7 @@ def test_pi_rejects_catalog_skill_collisions_before_mutation(
     assert not (project / ".agents").exists()
 
 
-def test_pi_deduplicates_the_same_source_and_skips_standalone_rule_and_agent(
+def test_pi_deduplicates_the_same_source_and_skips_only_standalone_rule(
     pi_project: tuple[Path, Path],
 ) -> None:
     project, catalog = pi_project
@@ -208,7 +218,7 @@ def test_pi_deduplicates_the_same_source_and_skips_standalone_rule_and_agent(
     (catalog / "rules").mkdir()
     (catalog / "rules" / "policy.md").touch()
     (catalog / "agents").mkdir()
-    (catalog / "agents" / "tester.md").touch()
+    (catalog / "agents" / "tester.md").write_text(AGENT)
     write_project(
         project,
         ["pi"],
@@ -216,7 +226,8 @@ def test_pi_deduplicates_the_same_source_and_skips_standalone_rule_and_agent(
     )
     output = invoke("install", "--strict").output
     assert "[SKIPPED] Pi rule:policy" in output
-    assert "[SKIPPED] Pi agent:tester" in output
+    assert "tester" in json.loads((project / REGISTRY).read_bytes())["roles"]
+    assert (project / EXTENSION).is_file()
     assert list((project / SKILLS).iterdir()) == [project / SKILLS / "fixture"]
     assert (project / SKILLS / "fixture").resolve() == source
 
@@ -244,9 +255,12 @@ def test_pi_rejects_unsafe_bundles(
                 pytest.skip("mkfifo is unavailable")
             os.mkfifo(extra)
         else:
-            target = {"external": outside, "broken": "missing", "loop": "extra"}[
-                problem
-            ]
+            targets: dict[str, Path | str] = {
+                "external": outside,
+                "broken": "missing",
+                "loop": "extra",
+            }
+            target = targets[problem]
             extra.symlink_to(target)
     manifest = write_project(project, ["pi"], [])
     before = manifest.read_bytes()
