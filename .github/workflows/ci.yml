@@ -26,4 +26,13 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install poetry && poetry install
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Install Pi for native integration tests
+        run: |
+          npm install --global @earendil-works/pi-coding-agent@1.6.1
+          pi_bin="$(command -v pi)"
+          test "$("$pi_bin" --version)" = "1.6.1"
+          echo "PI_BIN=$pi_bin" >> "$GITHUB_ENV"
       - run: poetry run pytest --cov --cov-report=xml
