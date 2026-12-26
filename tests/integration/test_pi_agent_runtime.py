@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from tests.integration.test_pi_agent_install import invoke
+from tests.integration.test_pi_hooks import COLLISION, hook_project  # noqa: F401
 
 
 @pytest.fixture
@@ -41,11 +42,11 @@ def runtime(
     ]:
         (agents / "check.md").write_text(
             "---\nname: check\ndescription: Test\nskills: [proof]\n"
-            f"tools: [read, write]\nmodel: sonnet\n---\nROLE_{scope}"
+            f"tools: [read, write, bash]\nmodel: sonnet\n---\nROLE_{scope}"
         )
         (agents / "team-lead.md").write_text(
             "---\nname: team-lead\ndescription: Lead\n"
-            "tools: [read, write, ai_dotfiles_agent]\n---\nLEAD_ONLY"
+            "tools: [read, write, bash, ai_dotfiles_agent]\n---\nLEAD_ONLY"
         )
         manifest.write_text(
             '{"targets":["pi"],"packages":["skill:proof","agent:check","agent:team-lead"]}'
@@ -69,6 +70,13 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
                 if "scope" in params:
                     call["scope"] = params["scope"]
             delta: dict[str, Any] = {"role": "assistant", "content": "child-result"}
+            direct = len(requests) == 1 and "command" in params
+            if direct:
+                call = {"command": params["command"]}
+            elif len(requests) == 2 and "command" in params:
+                call = {"name": "team-lead", "task": "delegate"}
+            elif len(requests) == 3 and "command" in params:
+                call = {"name": "check", "task": "worker"}
             if call:
                 delta = {
                     "role": "assistant",
@@ -78,7 +86,7 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
                             "id": "test",
                             "type": "function",
                             "function": {
-                                "name": "ai_dotfiles_agent",
+                                "name": "bash" if direct else "ai_dotfiles_agent",
                                 "arguments": json.dumps(
                                     {k: v for k, v in call.items() if k != "worker"}
                                 ),
@@ -112,7 +120,9 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
             thread.join()
 
 
-def run_pi(project: Path, profile: Path, url: str, *flags: str) -> str:
+def run_pi(
+    project: Path, profile: Path, url: str, *flags: str, bash: bool = False
+) -> str:
     configured = os.environ.get("PI_BIN")
     if not configured:
         pytest.skip("Set PI_BIN to Pi 1.6.1")
@@ -145,7 +155,7 @@ def run_pi(project: Path, profile: Path, url: str, *flags: str) -> str:
             "--model",
             "local/fixture",
             "--tools",
-            "read,ai_dotfiles_agent",
+            ("read,bash,ai_dotfiles_agent" if bash else "read,ai_dotfiles_agent"),
             *flags,
             "-p",
             "PARENT_HISTORY",
@@ -276,12 +286,13 @@ const config = process.env.AI_DOTFILES_PI_CHILD;
 const marker = process.env.TMPDIR + "/worker.pid";
 let tool;
 const pi = {
-  events:{emit(){},on(){}},
+  events:{emit(){},on(){}}, on(){},
   getActiveTools:()=>["read","ai_dotfiles_agent"],
   registerTool(value){tool=value;},
   on(){}
 };
-const ctx = {cwd:process.cwd(), model:{provider:"local",id:"fixture"}};
+const ctx = {isProjectTrusted:()=>false,
+  cwd:process.cwd(), model:{provider:"local",id:"fixture"}};
 if (config) {
   if (process.env.CASE === "cancel") {
     activate(pi);
@@ -364,3 +375,32 @@ def test_child_cleanup(
     )
     assert result.returncode == 0, result.stderr[-1200:]
     assert not list(profile.parent.glob("ai-dotfiles-agent-*"))
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_bash_grant(
+    runtime: tuple[Path, Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+    hook_project: tuple[Path, Path],  # noqa: F811
+    managed: bool,
+) -> None:
+    project, profile, _ = runtime
+    _, catalog = hook_project
+    url, requests, params = provider
+    if managed:
+        (catalog / COLLISION).write_text(
+            """echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse",
+            "permissionDecision":"deny","permissionDecisionReason":"collision-test"}}'
+"""
+        )
+        invoke("add", "@taskmanager")
+    params["command"] = "echo ordinary-command"
+    output = run_pi(project, profile, url, "--approve", bash=True)
+    assert len(requests) == 6, output[-1600:]
+    assert ("collision-test" if managed else "ordinary-command") in json.dumps(
+        requests[1]["messages"][-1]
+    )
+    for request in requests[2:4]:
+        names = {tool["function"]["name"] for tool in request["tools"]}
+        assert ("bash" in names) == (not managed)
+        assert "read" in names
