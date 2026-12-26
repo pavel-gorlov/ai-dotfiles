@@ -114,3 +114,12 @@ Process: existing pytest and quality checks suffice.
   cancellation, pinned model and tool checks. Ruff/Black and mypy src passed.
   AI_DOTFILES_PI_CHILD points to private JSON used by guardChild. Keep both
   owned runtime files together and intersect tool grants at the next depth.
+
+- **ai-tmfh1 → phase 3.** Phase-two baseline diff 1343855..96fae71 showed
+  new dispatch and runtime tests (459 added lines). Updated design to use
+  guardChild and existing fixtures. Named guard passed and overlaps empty.
+  Native 1.6.1 loopback test_pi_agent_runtime.py: 14 passed without skips.
+  Delegation constrained to depth-one team-lead and a same-scope worker,
+  including missing preload and denied coordinator recursion. POSIX abort
+  cleanup verified. Windows tree cleanup not exercised. Next native owner
+  fixture must use a pinned provider, both named roles and live resources.
