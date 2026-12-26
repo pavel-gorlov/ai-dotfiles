@@ -100,3 +100,17 @@ Process: existing pytest and quality checks suffice.
   match .ai-dotfiles-ownership.json agents.{registry,extension}.sha256.
   No DSH edit needed because catalog_managed_paths reads iter_pi_local_paths.
   Phase 1 exercises fixture JS. Phase 2 must supply the actual pi_agents.js.
+
+- **Phase 1 → Phase 2.** Verified 1343855. Fresh sweep at 1343855 for
+  ai-wtvxv and ai-tmfh1 under tasks/backlog/ai-ft6p7, approved plan and
+  ai-y6sc8-1/2, tm precedent list only ai-da8nc-2. Each git diff --stat
+  638cbe8..HEAD scoped to the two runtime paths plus pi_install.py exited 0,
+  +197/−58 in pi_install.py. DESIGN-GAP: publication exists now. Corrected
+  current state and added read-only pi_install.py to both cards. No new fork.
+
+- **ai-wtvxv → ai-tmfh1.** Named preflight no proven cycle, no overlaps.
+  Accepted isolated runtime dispatcher and tests. Real Pi 1.6.1 loopback gate
+  10 passed without skips, including both scopes and trust, skill preload,
+  cancellation, pinned model and tool checks. Ruff/Black and mypy src passed.
+  AI_DOTFILES_PI_CHILD points to private JSON used by guardChild. Keep both
+  owned runtime files together and intersect tool grants at the next depth.
