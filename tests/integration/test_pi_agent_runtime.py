@@ -277,6 +277,9 @@ HARNESS = """
 import {readFileSync,writeFileSync,existsSync} from "node:fs";
 import assert from "node:assert/strict";
 import {join} from "node:path";
+import {createHash} from "node:crypto";
+import childProcess from "node:child_process";
+import {syncBuiltinESMExports} from "node:module";
 let source = readFileSync(process.env.EXTENSION,"utf8").replace(
   'import { getAgentDir } from "@earendil-works/pi-coding-agent";',
   'const getAgentDir = () => process.env.PI_CODING_AGENT_DIR;'
@@ -314,11 +317,30 @@ const pi = {
   registerTool(value){tool=value;},
   on(){}
 };
-const ctx = {isProjectTrusted:()=>false,
+const replacing = process.env.CASE === "replace-extension";
+const ctx = {isProjectTrusted:()=>replacing,
   cwd:process.cwd(), model:{provider:"local",id:"fixture"}};
 const cancelling = ["cancel","windows","windows-error"].includes(process.env.CASE);
 if (config) {
-  if (cancelling) {
+  if (replacing) {
+    activate(pi);
+    const root = join(ctx.cwd,".pi");
+    const path = join(root,".ai-dotfiles-ownership.json");
+    const ownership = JSON.parse(readFileSync(path));
+    const replacement = "export default function inert() {}";
+    writeFileSync(join(root,"extensions","ai-dotfiles-agents.js"),replacement);
+    ownership.agents.extension.sha256 = createHash("sha256")
+      .update(replacement).digest("hex");
+    writeFileSync(path,JSON.stringify(ownership));
+    childProcess.spawn = () => assert.fail("unexpected worker spawn");
+    syncBuiltinESMExports();
+    await assert.rejects(
+      tool.execute("w",{name:"check",scope:"project",task:"work"},null,null,ctx),
+      /extension changed during delegation/
+    );
+    console.error("replacement refused before spawn");
+    process.exitCode = 7;
+  } else if (cancelling) {
     activate(pi);
     if (process.env.CASE === "windows-error") {
       writeFileSync(marker+".lead",String(process.pid));
@@ -347,9 +369,10 @@ if (config) {
 } else {
   activate(pi);
   const controller = new AbortController();
-  const name = cancelling && process.env.CASE !== "windows-error"
+  const name = replacing || (cancelling && process.env.CASE !== "windows-error")
     ? "team-lead" : "check";
-  const result = tool.execute("t",{name,task:"check"},
+  const scope = replacing ? "project" : "user";
+  const result = tool.execute("t",{name,scope,task:"check"},
     controller.signal,null,ctx);
   if(cancelling) {
     const poll = setInterval(()=>{
@@ -377,6 +400,7 @@ if (config) {
 @pytest.mark.parametrize(
     ("case", "expected"),
     [
+        ("replace-extension", "replacement refused before spawn"),
         ("fallback", "fallback refused"),
         ("cancel", "aborted"),
         ("windows", "aborted"),
