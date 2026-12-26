@@ -4,7 +4,7 @@ import {
   lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
@@ -76,8 +76,10 @@ function guardChild(pi, config) {
 
 async function runChild(args, cwd, task, signal, config) {
   signal?.throwIfAborted();
+  // Keep the coordinator and its workers in one cancellable process group.
+  const group = process.platform !== "win32" && !process.env.AI_DOTFILES_PI_CHILD;
   const child = spawn(process.execPath, [process.argv[1], ...args], {
-    cwd, env: { ...process.env, AI_DOTFILES_PI_CHILD: config },
+    cwd, detached: group, env: { ...process.env, AI_DOTFILES_PI_CHILD: config },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const closed = new Promise((resolve, reject) => {
@@ -91,9 +93,17 @@ async function runChild(args, cwd, task, signal, config) {
   child.stdin.on("error", error => { stderr = error.message; });
   child.stdin.end(task);
   let timer;
+  function terminate(signal) {
+    if (!group || !child.pid) return child.kill(signal);
+    try {
+      process.kill(-child.pid, signal);
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  }
   function cancel() {
-    child.kill("SIGTERM");
-    timer = setTimeout(() => child.kill("SIGKILL"), 1500);
+    terminate("SIGTERM");
+    timer = setTimeout(() => terminate("SIGKILL"), 1500);
   }
   signal?.addEventListener("abort", cancel, { once: true });
   let answer;
@@ -113,13 +123,20 @@ async function runChild(args, cwd, task, signal, config) {
     return answer.content.filter(part => part.type === "text").map(part => part.text).join("\n");
   } finally {
     signal?.removeEventListener("abort", cancel);
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    if (timer || (child.exitCode === null && child.signalCode === null)) terminate("SIGKILL");
     clearTimeout(timer);
     await closed;
   }
 }
 
-async function dispatch(pi, { name, task, scope = "user" }, signal, ctx) {
+async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent) {
+  const depth = parent ? parent.depth + 1 : 1;
+  const active = pi.getActiveTools();
+  if (parent && (parent.depth !== 1 || parent.name !== "team-lead" ||
+      !parent.tools.includes(toolName) || !active.includes(toolName) ||
+      name === "team-lead" || parent.scope !== scope || parent.cwd !== ctx.cwd)) {
+    throw new Error("Delegation requires a same-scope worker under team-lead");
+  }
   if (!validName.test(name) || !task.trim() || task.length > 32768 ||
       !["user", "project"].includes(scope)) {
     throw new Error("Expected an installed name, task of 1–32768 characters and user/project scope");
@@ -129,14 +146,23 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx) {
   const { role, extension, prompt } = readRole(root, scope, name);
   if (!ctx.model) throw new Error("No active Pi model");
   const { provider, id } = ctx.model;
-  const tools = pi.getActiveTools().filter(tool =>
-    builtins.includes(tool) && (role.tools === null || role.tools.includes(tool)));
-  const dir = mkdtempSync(join(tmpdir(), "ai-dotfiles-agent-"));
+  if (parent && (parent.provider !== provider || parent.id !== id)) {
+    throw new Error("Pi agent model changed during delegation");
+  }
+  const coordinator = depth === 1 && name === "team-lead";
+  const tools = active.filter(tool =>
+    (builtins.includes(tool) || (coordinator && tool === toolName)) &&
+    (!parent || parent.tools.includes(tool)) &&
+    (role.tools === null || role.tools.includes(tool)));
+  const base = parent ? dirname(process.env.AI_DOTFILES_PI_CHILD) : tmpdir();
+  const dir = mkdtempSync(join(base, "ai-dotfiles-agent-"));
   try {
     const guard = join(dir, "guard.js");
     const config = join(dir, "config.json");
     writeFileSync(guard, extension);
-    writeFileSync(config, JSON.stringify({ provider, id, tools, prompt }));
+    writeFileSync(config, JSON.stringify({
+      provider, id, tools, prompt, name, scope, depth, cwd: ctx.cwd,
+    }));
     const args = childArgs(ctx.model, tools, guard);
     const text = await runChild(args, ctx.cwd, task, signal, config);
     return { content: [{ type: "text", text }], details: { name, scope, provider, id, tools } };
@@ -146,9 +172,12 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx) {
 }
 
 export default function activate(pi) {
-  if (process.env.AI_DOTFILES_PI_CHILD) {
-    guardChild(pi, JSON.parse(regular(process.env.AI_DOTFILES_PI_CHILD)));
-    return;
+  const config = process.env.AI_DOTFILES_PI_CHILD;
+  const parent = config ? JSON.parse(regular(config)) : null;
+  if (config) {
+    guardChild(pi, parent);
+    if (parent.depth !== 1 || parent.name !== "team-lead" ||
+        !parent.tools.includes(toolName)) return;
   }
   // Both discoveries share a session bus. Claim synchronously before registration.
   const channel = "ai-dotfiles:agent-registered";
@@ -159,7 +188,9 @@ export default function activate(pi) {
   pi.registerTool({
     name: toolName,
     label: "Pi catalog agent",
-    description: "Run an installed agent by name. Defaults to user scope. Select project explicitly for trusted projects.",
+    description: parent
+      ? `Run a worker in ${parent.scope} scope. Specify scope explicitly for project workers.`
+      : "Run an installed agent by name. Defaults to user scope. Select project explicitly for trusted projects.",
     parameters: {
       type: "object", required: ["name", "task"], additionalProperties: false,
       properties: {
@@ -167,6 +198,6 @@ export default function activate(pi) {
         scope: { type: "string", enum: ["user", "project"] },
       },
     },
-    execute: (_id, params, signal, _update, ctx) => dispatch(pi, params, signal, ctx),
+    execute: (_id, params, signal, _update, ctx) => dispatch(pi, params, signal, ctx, parent),
   });
 }

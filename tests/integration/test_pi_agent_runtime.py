@@ -43,8 +43,12 @@ def runtime(
             "---\nname: check\ndescription: Test\nskills: [proof]\n"
             f"tools: [read, write]\nmodel: sonnet\n---\nROLE_{scope}"
         )
+        (agents / "team-lead.md").write_text(
+            "---\nname: team-lead\ndescription: Lead\n"
+            "tools: [read, write, ai_dotfiles_agent]\n---\nLEAD_ONLY"
+        )
         manifest.write_text(
-            '{"targets":["pi"],"packages":["skill:proof","agent:check"]}'
+            '{"targets":["pi"],"packages":["skill:proof","agent:check","agent:team-lead"]}'
         )
         invoke("install", *flags)
     return tmp_project, profile, skill
@@ -59,9 +63,13 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
         def do_POST(self) -> None:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(request)
-            first = len(requests) == 1
+            call = params if len(requests) == 1 else None
+            if len(requests) == 2 and "worker" in params:
+                call = {"name": params["worker"], "task": "worker brief"}
+                if "scope" in params:
+                    call["scope"] = params["scope"]
             delta: dict[str, Any] = {"role": "assistant", "content": "child-result"}
-            if first:
+            if call:
                 delta = {
                     "role": "assistant",
                     "tool_calls": [
@@ -71,7 +79,9 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
                             "type": "function",
                             "function": {
                                 "name": "ai_dotfiles_agent",
-                                "arguments": json.dumps(params),
+                                "arguments": json.dumps(
+                                    {k: v for k, v in call.items() if k != "worker"}
+                                ),
                             },
                         }
                     ],
@@ -81,7 +91,7 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
             self.end_headers()
             for chunk, finish in [
                 (delta, None),
-                ({}, "tool_calls" if first else "stop"),
+                ({}, "tool_calls" if call else "stop"),
             ]:
                 event = {
                     "id": "test",
@@ -212,8 +222,49 @@ def test_refuse_before_spawn(
         assert '"isError":true' in output
 
 
+@pytest.mark.parametrize("worker", ["check", "team-lead", "missing", "no-skill"])
+def test_bounded_dispatch(
+    worker: str,
+    runtime: tuple[Path, Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+) -> None:
+    project, profile, skill = runtime
+    url, requests, params = provider
+    params.update(name="team-lead", worker=worker)
+    if worker == "no-skill":
+        (skill / "SKILL.md").unlink()
+        params["worker"] = "check"
+    output = run_pi(project, profile, url)
+    lead = requests[1]
+    assert {t["function"]["name"] for t in lead["tools"]} == {
+        "read",
+        "ai_dotfiles_agent",
+    }, output[-1500:]
+    assert "LEAD_ONLY" in json.dumps(lead)
+    if worker == "check":
+        assert len(requests) == 5, output[-1500:]
+        child = requests[2]
+        assert [t["function"]["name"] for t in child["tools"]] == ["read"]
+        assert child["model"] == "fixture"
+        body = json.dumps(child)
+        assert "ROLE_user" in body and "worker brief" in body
+        for marker in ["LEAD_ONLY", "PARENT_HISTORY", params["task"]]:
+            assert marker not in body
+        assert "child-result" in json.dumps(requests[3])
+    else:
+        assert len(requests) == 4, output[-1500:]
+        error = {
+            "team-lead": "same-scope worker",
+            "missing": "Unknown Pi agent",
+            "no-skill": "SKILL.md",
+        }[worker]
+        assert error in json.dumps(requests[2])
+    assert "child-result" in json.dumps(requests[-1])
+    assert not list(profile.parent.glob("ai-dotfiles-agent-*"))
+
+
 HARNESS = """
-import {readFileSync} from "node:fs";
+import {readFileSync,writeFileSync,existsSync} from "node:fs";
 import assert from "node:assert/strict";
 const source = readFileSync(process.env.EXTENSION,"utf8").replace(
   'import { getAgentDir } from "@earendil-works/pi-coding-agent";',
@@ -221,8 +272,27 @@ const source = readFileSync(process.env.EXTENSION,"utf8").replace(
 );
 const {default:activate} = await import("data:text/javascript;base64,"+
   Buffer.from(source).toString("base64"));
-if (process.env.AI_DOTFILES_PI_CHILD) {
-  if (process.env.CASE === "cancel") setInterval(()=>{},1000);
+const config = process.env.AI_DOTFILES_PI_CHILD;
+const marker = process.env.TMPDIR + "/worker.pid";
+let tool;
+const pi = {
+  events:{emit(){},on(){}},
+  getActiveTools:()=>["read","ai_dotfiles_agent"],
+  registerTool(value){tool=value;},
+  on(){}
+};
+const ctx = {cwd:process.cwd(), model:{provider:"local",id:"fixture"}};
+if (config) {
+  if (process.env.CASE === "cancel") {
+    activate(pi);
+    if (JSON.parse(readFileSync(config)).depth === 1) {
+      await tool.execute("w",{name:"check",task:"work"},null,null,ctx);
+    } else {
+      assert.equal(tool,undefined);
+      writeFileSync(marker,String(process.pid));
+      setInterval(()=>{},1000);
+    }
+  }
   else if (process.env.CASE === "fallback") {
     activate({on(event,handler){
       if(event==="before_agent_start") {
@@ -234,19 +304,28 @@ if (process.env.AI_DOTFILES_PI_CHILD) {
     process.exitCode = 7;
   }
 } else {
-  let tool;
-  const pi = {
-    events:{emit(){},on(){}},
-    getActiveTools:()=>["read"],
-    registerTool(value){tool=value;}
-  };
   activate(pi);
   const controller = new AbortController();
-  const ctx = {cwd:process.cwd(), model:{provider:"local",id:"fixture"}};
-  const result = tool.execute("t",{name:"check",task:"check"},
+  const name = process.env.CASE === "cancel" ? "team-lead" : "check";
+  const result = tool.execute("t",{name,task:"check"},
     controller.signal,null,ctx);
-  if(process.env.CASE==="cancel") setTimeout(()=>controller.abort(),300);
+  if(process.env.CASE==="cancel") {
+    const poll = setInterval(()=>{
+      if(existsSync(marker)){
+        clearInterval(poll);
+        controller.abort();
+      }
+    },20);
+  }
   await assert.rejects(result,new RegExp(process.env.EXPECT));
+  if(process.env.CASE==="cancel"){
+    const pid = Number(readFileSync(marker));
+    for(let i=0;i<50;i++){
+      try {process.kill(pid,0);} catch {break;}
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    assert.throws(()=>process.kill(pid,0),{code:"ESRCH"});
+  }
 }
 """
 
