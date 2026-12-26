@@ -1,0 +1,172 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+
+const toolName = "ai_dotfiles_agent";
+const builtins = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+const validName = /^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/;
+
+function regular(path) {
+  if (!lstatSync(path).isFile()) throw new Error(`Expected regular file: ${path}`);
+  return readFileSync(path);
+}
+
+function digest(data) {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function readRole(root, scope, name) {
+  const ownership = JSON.parse(regular(join(root, ".ai-dotfiles-ownership.json")));
+  const registry = regular(join(root, "ai-dotfiles", "agents.json"));
+  const extension = regular(join(root, "extensions", "ai-dotfiles-agents.js"));
+  if (ownership.version !== 1 || (ownership.scope ?? "project") !== scope ||
+      ownership.agents?.registry?.sha256 !== digest(registry) ||
+      ownership.agents?.extension?.sha256 !== digest(extension)) {
+    throw new Error(`Invalid Pi agent ownership in ${scope} scope`);
+  }
+  const data = JSON.parse(registry);
+  if (data.version !== 1 || data.scope !== scope || !Object.hasOwn(data.roles, name)) {
+    throw new Error(`Unknown Pi agent or registry version: ${scope}/${name}`);
+  }
+  const role = data.roles[name];
+  if (role.name !== name || typeof role.prompt !== "string" || !role.prompt.trim() ||
+      !Array.isArray(role.skills) || (role.tools !== null &&
+        (!Array.isArray(role.tools) || role.tools.some(t => ![...builtins, toolName].includes(t))))) {
+    throw new Error(`Unsupported Pi agent: ${scope}/${name}`);
+  }
+  const sections = [role.prompt];
+  for (const skill of role.skills) {
+    const path = join(skill.root, "SKILL.md");
+    const content = regular(path);
+    if (realpathSync(skill.root) !== skill.root || digest(content) !== skill.sha256 ||
+        content.toString("utf8").replace(/^\uFEFF/, "") !== skill.text) {
+      throw new Error(`Changed Pi skill: ${path}`);
+    }
+    sections.push(`Skill ${skill.name}. Resolve relative paths against ${skill.root}:\n${skill.text}`);
+  }
+  return { role, extension, prompt: sections.join("\n\n") };
+}
+
+function childArgs(model, tools, extension) {
+  return [
+    "--mode", "json", "--print", "--no-session", "--no-approve", "--no-mcp",
+    "--no-extensions", "--no-context-files", "--no-skills", "--no-prompt-templates",
+    "--no-themes", "--extension", extension, "--provider", model.provider, "--model", model.id,
+    ...(tools.length ? ["--tools", tools.join(",")] : ["--no-tools"]),
+  ];
+}
+
+function guardChild(pi, config) {
+  // Check Pi's resolved selection before sending any request, including retries.
+  pi.on("before_agent_start", (_, ctx) => {
+    if (ctx.model?.provider !== config.provider || ctx.model?.id !== config.id ||
+        pi.getActiveTools().some(tool => !config.tools.includes(tool))) {
+      console.error("Pi agent model or tool fallback refused");
+      process.exit(1);
+    }
+    return { systemPrompt: config.prompt };
+  });
+}
+
+async function runChild(args, cwd, task, signal, config) {
+  signal?.throwIfAborted();
+  const child = spawn(process.execPath, [process.argv[1], ...args], {
+    cwd, env: { ...process.env, AI_DOTFILES_PI_CHILD: config },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const closed = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", chunk => {
+    stderr = (stderr + chunk).slice(-4096);
+  });
+  child.stdin.on("error", error => { stderr = error.message; });
+  child.stdin.end(task);
+  let timer;
+  function cancel() {
+    child.kill("SIGTERM");
+    timer = setTimeout(() => child.kill("SIGKILL"), 1500);
+  }
+  signal?.addEventListener("abort", cancel, { once: true });
+  let answer;
+  try {
+    for await (const line of createInterface({ input: child.stdout })) {
+      if (!line.trim()) continue;
+      const event = JSON.parse(line);
+      if (event.type === "message_end" && event.message.role === "assistant") {
+        answer = event.message;
+      }
+    }
+    const code = await closed;
+    signal?.throwIfAborted();
+    if (code !== 0 || !answer || ["error", "aborted", "toolUse"].includes(answer.stopReason)) {
+      throw new Error(answer?.errorMessage || stderr || `Pi agent failed (exit ${code})`);
+    }
+    return answer.content.filter(part => part.type === "text").map(part => part.text).join("\n");
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    clearTimeout(timer);
+    await closed;
+  }
+}
+
+async function dispatch(pi, { name, task, scope = "user" }, signal, ctx) {
+  if (!validName.test(name) || !task.trim() || task.length > 32768 ||
+      !["user", "project"].includes(scope)) {
+    throw new Error("Expected an installed name, task of 1–32768 characters and user/project scope");
+  }
+  if (scope === "project" && !ctx.isProjectTrusted()) throw new Error("Project is not trusted");
+  const root = scope === "user" ? getAgentDir() : join(ctx.cwd, ".pi");
+  const { role, extension, prompt } = readRole(root, scope, name);
+  if (!ctx.model) throw new Error("No active Pi model");
+  const { provider, id } = ctx.model;
+  const tools = pi.getActiveTools().filter(tool =>
+    builtins.includes(tool) && (role.tools === null || role.tools.includes(tool)));
+  const dir = mkdtempSync(join(tmpdir(), "ai-dotfiles-agent-"));
+  try {
+    const guard = join(dir, "guard.js");
+    const config = join(dir, "config.json");
+    writeFileSync(guard, extension);
+    writeFileSync(config, JSON.stringify({ provider, id, tools, prompt }));
+    const args = childArgs(ctx.model, tools, guard);
+    const text = await runChild(args, ctx.cwd, task, signal, config);
+    return { content: [{ type: "text", text }], details: { name, scope, provider, id, tools } };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export default function activate(pi) {
+  if (process.env.AI_DOTFILES_PI_CHILD) {
+    guardChild(pi, JSON.parse(regular(process.env.AI_DOTFILES_PI_CHILD)));
+    return;
+  }
+  // Both discoveries share a session bus. Claim synchronously before registration.
+  const channel = "ai-dotfiles:agent-registered";
+  const claim = { taken: false };
+  pi.events.emit(channel, claim);
+  if (claim.taken) return;
+  pi.events.on(channel, other => { other.taken = true; });
+  pi.registerTool({
+    name: toolName,
+    label: "Pi catalog agent",
+    description: "Run an installed agent by name. Defaults to user scope. Select project explicitly for trusted projects.",
+    parameters: {
+      type: "object", required: ["name", "task"], additionalProperties: false,
+      properties: {
+        name: { type: "string" }, task: { type: "string" },
+        scope: { type: "string", enum: ["user", "project"] },
+      },
+    },
+    execute: (_id, params, signal, _update, ctx) => dispatch(pi, params, signal, ctx),
+  });
+}
