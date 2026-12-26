@@ -1,0 +1,95 @@
+---
+id: ai-ft6p7
+kind: task
+status: wip
+created_at: '2026-12-26T20:15:00+00:00'
+parent: ai-y6sc8
+dependencies: []
+status_history:
+- at: '2026-12-26T20:15:00+00:00'
+  status: to_do
+- at: '2026-12-26T20:24:59+00:00'
+  status: wip
+  session:
+    harness: codex
+    id: 01a2b404-f066-79a3-bc2a-00544c4e491b
+size: L
+pr_phases:
+  epic/ai-y6sc8: [1, 2, 3]
+---
+
+# Orchestrate callable Pi catalog agents
+
+## Context
+
+Execute approved ai-y6sc8 with ADR ai-y6sc8-1. Q1–Q3, impact tags, scope multipliers, size S / M / L as in the epic; subtasks use them verbatim.
+
+## Phase order
+
+1. Resolve roles then stage owned resources. Gate on unit and lifecycle tests.
+2. Connect extension dispatch and bounded delegation. Gate on isolated child tests.
+3. Exercise real Pi and publish documentation. Gate on full suite and pinned smoke.
+
+## Branches and PRs
+
+| Branch | Phases | Cut reason |
+|---|---|---|
+| epic/ai-y6sc8 | 1–3 | Final PR at epic close |
+
+## Integration points
+
+Use a v1 registry with roles indexed by scope and name. Replace fixture extension
+with the packaged runtime before native smoke. Keep existing hooks and MCP intact.
+
+## Coverage
+
+Tests: ai-gc0yb owns native integration, earlier subtasks own focused tests.
+Docs: ai-gc0yb owns README and builtin skill.
+Process: existing pytest and quality checks suffice.
+
+## Subtask classification
+
+| ID | Title | Size | Executor | Estimate | Context files |
+|---|---|---|---|---|---|
+| ai-w1g7e | Resolve catalog roles and declared Pi skills | L | claude | 1–2 d · 4 files · ~+220/−10 LOC | src/ai_dotfiles/core/targets.py, src/ai_dotfiles/core/pi_agents.py, tests/unit/test_targets.py, tests/unit/test_pi_agents.py |
+| ai-139eg | Publish owned Pi agent resources across scopes | L | claude | 1–2 d · 4 files · ~+390/−10 LOC | src/ai_dotfiles/core/pi_install.py, src/ai_dotfiles/core/dsh_migrate.py, tests/integration/test_pi_agent_install.py, tests/integration/test_pi_target.py |
+| ai-wtvxv | Dispatch isolated Pi agents by name | L | claude | 1–2 d · 2 files · ~+350/−10 LOC | src/ai_dotfiles/scaffold/templates/pi_agents.js, tests/integration/test_pi_agent_runtime.py |
+| ai-tmfh1 | Bound team-lead delegation to one worker level | M | claude | 0.5–1 d · 2 files · ~+120/−10 LOC | src/ai_dotfiles/scaffold/templates/pi_agents.js, tests/integration/test_pi_agent_runtime.py |
+| ai-gc0yb | Verify callable Pi roles and document installation | L | claude | 1–2 d · 3 files · ~+280/−10 LOC | tests/integration/test_pi_agents.py, README.md, src/ai_dotfiles/scaffold/templates/builtin_ai_dotfiles_skill.md |
+
+## Acceptance criteria
+
+- [ ] All subtasks accepted in dependency order with one commit each.
+- [ ] Both agents and bounded delegation pass on Pi 1.6.1 with zero native skips.
+- [ ] Full regression suite and docs pass review before final PR.
+
+## Journal
+
+- Startup: ai-y6sc8 approved under ai-y6sc8-2, ai-y6sc8-1 fixed bounded delegation.
+  Global inbox empty. File mode, ai-ft6p7 WIP with one prior orchestrator,
+  branch epic/ai-y6sc8 at 638cbe8 in a linked worktree. Contract adapter
+  startup no-proven-cycle. Container review provenance unknown, retain all gates.
+- Phase 1 fresh sweep at 638cbe8, epic and both accepted ADRs, full bodies
+  under tasks/backlog/ai-ft6p7 for ai-w1g7e and ai-139eg with all context_files.
+  tm precedent list: ai-da8nc-2 ci-infra-retry, accepted one verified infra retry.
+  git diff --stat 638cbe8..HEAD scoped to each context plus pi_install.py
+  exited 0 twice with no output. No changed facts, no questions.
+- Local test environment uses main checkout Poetry Python 3.12 dependencies
+  plus isolated ada_url and PyYAML with worktree src first. No profile writes.
+
+- ai-139eg and ai-w1g7e backlog → to_do after phase 1 sweep; ready returned
+  only ai-w1g7e. Selected contract passed, ai-w1g7e to_do → wip.
+  Prior session and linked worktree are this launch; no competing PR or holder.
+  ai-w1g7e dispatch owns only targets.py, pi_agents.py, test_targets.py and
+  test_pi_agents.py from its context. Baseline 638cbe8 diff empty, overlaps [].
+  Native pi --help on an isolated profile confirms --no-session, --no-context-files,
+  --no-skills and --no-prompt-templates.
+
+- **ai-w1g7e → ai-139eg.** Accepted ai-w1g7e after 44 unit checks, lint,
+  formatting, source typing and catalog verification. Roles v1 are produced
+  by resolve_roles(elements, catalog, {name: Path(skills[path].link) for
+  name, path in names.items()}) then render_registry(layout.scope, roles).
+  Native baseline 19 passed with PI_BIN absolute because tests isolate PATH.
+  Pre-existing, do not fix in this branch: bootstrap stopped on a permissions
+  change in an external hook, leaving two untracked .claude/skills links.
+  Keep them out of source commits. No external profile edits.

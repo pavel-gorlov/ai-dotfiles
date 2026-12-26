@@ -77,7 +77,7 @@ def test_dsh_policy(
     ("element_type", "expected_mode", "expected_subdir"),
     [
         (ElementType.SKILL, RenderMode.SYMLINK, "skills"),
-        (ElementType.AGENT, RenderMode.SKIP, None),
+        (ElementType.AGENT, RenderMode.RENDER, "ai-dotfiles"),
         (ElementType.RULE, RenderMode.SKIP, None),
         (ElementType.DOMAIN, RenderMode.DISPATCH, None),
     ],

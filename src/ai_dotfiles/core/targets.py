@@ -121,7 +121,7 @@ RENDER_POLICY: dict[Target, dict[ElementType, ElementRenderPolicy]] = {
     Target.PI: {
         ElementType.DOMAIN: ElementRenderPolicy(RenderMode.DISPATCH, None),
         ElementType.SKILL: ElementRenderPolicy(RenderMode.SYMLINK, "skills"),
-        ElementType.AGENT: ElementRenderPolicy(RenderMode.SKIP, None),
+        ElementType.AGENT: ElementRenderPolicy(RenderMode.RENDER, "ai-dotfiles"),
         ElementType.RULE: ElementRenderPolicy(RenderMode.SKIP, None),
     },
 }
