@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import {
   lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
@@ -94,6 +95,21 @@ function guardChild(pi, config) {
   });
 }
 
+async function stopWindowsTree(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    const executable = join(process.env.SystemRoot, "System32", "taskkill.exe");
+    await promisify(execFile)(executable, ["/PID", String(child.pid), "/T", "/F"], {
+      windowsHide: true, timeout: 5000,
+    });
+  } catch (error) {
+    // The target may have exited while taskkill was starting.
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGKILL");
+    throw new Error(`Pi process tree cancellation failed: ${error.message}`);
+  }
+}
+
 async function runChild(args, cwd, task, signal, config) {
   signal?.throwIfAborted();
   // Keep the coordinator and its workers in one cancellable process group.
@@ -102,8 +118,9 @@ async function runChild(args, cwd, task, signal, config) {
     cwd, detached: group, env: { ...process.env, AI_DOTFILES_PI_CHILD: config },
     stdio: ["pipe", "pipe", "pipe"],
   });
-  const closed = new Promise((resolve, reject) => {
-    child.once("error", reject);
+  let processError;
+  const closed = new Promise(resolve => {
+    child.once("error", error => { processError = error; });
     child.once("close", resolve);
   });
   let stderr = "";
@@ -112,7 +129,7 @@ async function runChild(args, cwd, task, signal, config) {
   });
   child.stdin.on("error", error => { stderr = error.message; });
   child.stdin.end(task);
-  let timer;
+  let timer, stopping;
   function terminate(signal) {
     if (!group || !child.pid) return child.kill(signal);
     try {
@@ -122,6 +139,11 @@ async function runChild(args, cwd, task, signal, config) {
     }
   }
   function cancel() {
+    if (process.platform === "win32") {
+      // Observe errors immediately while stdout is still draining.
+      stopping = stopWindowsTree(child).catch(error => error);
+      return;
+    }
     terminate("SIGTERM");
     timer = setTimeout(() => terminate("SIGKILL"), 1500);
   }
@@ -136,6 +158,7 @@ async function runChild(args, cwd, task, signal, config) {
       }
     }
     const code = await closed;
+    if (processError) throw processError;
     signal?.throwIfAborted();
     if (code !== 0 || !answer || ["error", "aborted", "toolUse"].includes(answer.stopReason)) {
       throw new Error(answer?.errorMessage || stderr || `Pi agent failed (exit ${code})`);
@@ -143,9 +166,15 @@ async function runChild(args, cwd, task, signal, config) {
     return answer.content.filter(part => part.type === "text").map(part => part.text).join("\n");
   } finally {
     signal?.removeEventListener("abort", cancel);
-    if (timer || (child.exitCode === null && child.signalCode === null)) terminate("SIGKILL");
-    clearTimeout(timer);
-    await closed;
+    if (process.platform === "win32") {
+      const failure = await (stopping ?? stopWindowsTree(child).catch(error => error));
+      await closed;
+      if (failure) throw failure;
+    } else {
+      if (timer || (child.exitCode === null && child.signalCode === null)) terminate("SIGKILL");
+      clearTimeout(timer);
+      await closed;
+    }
   }
 }
 
