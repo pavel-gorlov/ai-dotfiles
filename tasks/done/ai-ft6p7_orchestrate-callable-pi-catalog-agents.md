@@ -1,7 +1,7 @@
 ---
 id: ai-ft6p7
 kind: task
-status: wip
+status: done
 created_at: '2026-12-26T20:15:00+00:00'
 parent: ai-y6sc8
 dependencies: []
@@ -13,9 +13,17 @@ status_history:
   session:
     harness: codex
     id: 01a2b404-f066-79a3-bc2a-00544c4e491b
+- at: '2026-12-26T22:13:43+00:00'
+  status: done
+  session:
+    harness: codex
+    id: 01a2b404-f066-79a3-bc2a-00544c4e491b
 size: L
 pr_phases:
-  epic/ai-y6sc8: [1, 2, 3]
+  epic/ai-y6sc8:
+  - 1
+  - 2
+  - 3
 ---
 
 # Orchestrate callable Pi catalog agents
@@ -153,3 +161,5 @@ Process: existing pytest and quality checks suffice.
   diff check and wheel resource verification clean. No live install or push.
 
 - **Local gate → source cut.** Five ordered implementation commits through 507ae0c. Both pinned runtime and acceptance suites passed, zero skips. Disjoint regression evidence 2862 passed, static docs peer review clean. Keep WIP until delivery is verified.
+
+- **wip → done.** Source gate PR #34 passed on eb73274. Accepted 2867 tests, 92.06% coverage. Pinned Pi gate 304 passed. Closed all three review findings. Delivery gate pending on accounting head.
