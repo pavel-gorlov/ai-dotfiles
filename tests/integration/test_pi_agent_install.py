@@ -1,0 +1,203 @@
+"""Transactional publication of callable Pi roles in disposable scopes."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from ai_dotfiles.cli import cli
+from ai_dotfiles.core import pi_install
+
+REGISTRY = Path("ai-dotfiles/agents.json")
+EXTENSION = Path("extensions/ai-dotfiles-agents.js")
+OWNERSHIP = Path(".ai-dotfiles-ownership.json")
+ROLE = "---\nname: tester\ndescription: Check changes.\n---\nRun tests."
+TEMPLATE = b"export default function() {}"
+
+
+def invoke(*args: str, expected: int = 0) -> str:
+    result = CliRunner().invoke(cli, list(args))
+    assert result.exit_code == expected, (result.output, result.exception)
+    return result.output
+
+
+@pytest.fixture(params=["project", "user"])
+def scope(
+    tmp_project: Path,
+    tmp_storage: Path,
+    tmp_claude_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> tuple[Path, Path, Path, list[str]]:
+    profile = tmp_claude_home / "profile"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(profile))
+    monkeypatch.setattr(pi_install, "_agent_template", lambda: TEMPLATE)
+    monkeypatch.chdir(tmp_project)
+    source = tmp_storage / "catalog/agents/tester.md"
+    source.parent.mkdir(parents=True)
+    source.write_text(ROLE)
+    if request.param == "project":
+        root, manifest, flags = (
+            tmp_project / ".pi",
+            tmp_project / "ai-dotfiles.json",
+            [],
+        )
+    else:
+        root, manifest, flags = profile, tmp_storage / "global.json", ["-g"]
+    manifest.write_text('{"targets":["pi"],"packages":[]}')
+    return root, manifest, source, flags
+
+
+def test_agent_lifecycle(scope: tuple[Path, Path, Path, list[str]]) -> None:
+    root, manifest, source, flags = scope
+    invoke("add", *flags, "agent:tester")
+    registry = root / REGISTRY
+    extension = root / EXTENSION
+    ownership = root / OWNERSHIP
+    data = json.loads(registry.read_bytes())
+    assert data["scope"] == ("user" if flags else "project")
+    assert data["version"] == 1
+    assert data["roles"]["tester"]["prompt"] == "Run tests."
+    assert extension.read_bytes() == TEMPLATE
+    if not flags:
+        patterns = (root.parent / ".gitignore").read_text().splitlines()
+        assert {f"/.pi/{REGISTRY}", f"/.pi/{EXTENSION}"} <= set(patterns)
+    stamps = [path.stat() for path in (registry, extension, ownership)]
+    invoke("install", *flags)
+    invoke("reconcile", *flags, "--check", "--strict")
+    assert stamps == [path.stat() for path in (registry, extension, ownership)]
+    source.write_text(ROLE + " Again.")
+    extension.unlink()
+    assert str(REGISTRY) in invoke("status", *flags, expected=1)
+    assert str(EXTENSION) in invoke("reconcile", *flags, "--check", expected=1)
+    invoke("reconcile", *flags)
+    assert extension.read_bytes() == TEMPLATE
+    assert "Again." in registry.read_text()
+    invoke("remove", *flags, "agent:tester")
+    assert not any(path.exists() for path in (registry, extension, ownership))
+    invoke("add", *flags, "agent:tester")
+    manifest.write_text('{"targets":["claude"],"packages":[]}')
+    invoke("reconcile", *flags)
+    assert not any(path.exists() for path in (registry, extension, ownership))
+
+
+@pytest.mark.parametrize("path", [REGISTRY, EXTENSION])
+def test_foreign_agent_resource(
+    scope: tuple[Path, Path, Path, list[str]], path: Path
+) -> None:
+    root, manifest, _, flags = scope
+    before = manifest.read_bytes()
+    target = root / path
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"private")
+    assert "foreign" in invoke("add", *flags, "agent:tester", expected=1)
+    assert target.read_bytes() == b"private"
+    assert manifest.read_bytes() == before
+    assert not (root / OWNERSHIP).exists()
+
+
+@pytest.mark.parametrize("peer", ["claude", "codex", "dsh"])
+def test_peer_agent_alias(
+    scope: tuple[Path, Path, Path, list[str]],
+    peer: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, manifest, source, flags = scope
+    home = source.parents[3] / f".{peer}" if flags else root.parent / f".{peer}"
+    if flags and peer != "claude":
+        monkeypatch.setenv(f"{peer.upper()}_HOME", str(home))
+    agents = home / "agents"
+    agents.mkdir(parents=True)
+    root.mkdir()
+    (root / EXTENSION.parent).symlink_to(agents, target_is_directory=True)
+    before = manifest.read_bytes()
+    invoke("add", *flags, "agent:tester", expected=1)
+    assert not list(agents.iterdir())
+    assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize("when", ["replace", "ownership", "rollback", "source"])
+def test_agent_transaction_preserves_intervening_changes(
+    scope: tuple[Path, Path, Path, list[str]],
+    when: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, manifest, source, flags = scope
+    invoke("add", *flags, "agent:tester")
+    registry = root / REGISTRY
+    original = registry.read_bytes()
+    ownership = (root / OWNERSHIP).read_bytes()
+    before = manifest.read_bytes()
+    source.write_text(ROLE + " Again.")
+    move = pi_install._move_leaf
+
+    def race(src: Path, dst: Path, **kwargs: int | None) -> None:
+        if src == registry and when == "replace":
+            registry.write_bytes(b"foreign")
+        if src == root / OWNERSHIP:
+            if when == "source":
+                source.write_text(ROLE + " Changed.")
+            elif when != "replace":
+                registry.write_bytes(b"foreign")
+                if when == "rollback":
+                    raise OSError("injected failure")
+        move(src, dst, **kwargs)
+
+    monkeypatch.setattr(pi_install, "_move_leaf", race)
+    invoke("install", *flags, expected=1)
+    assert registry.read_bytes() == (original if when == "source" else b"foreign")
+    assert (root / OWNERSHIP).read_bytes() == ownership
+    assert manifest.read_bytes() == before
+    assert (root / EXTENSION).read_bytes() == TEMPLATE
+
+
+def test_scope_isolation_and_old_ownership(
+    tmp_project: Path,
+    tmp_storage: Path,
+    tmp_claude_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_project)
+    profile = tmp_claude_home / "profile"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(profile))
+    monkeypatch.setattr(pi_install, "_agent_template", lambda: TEMPLATE)
+    catalog = tmp_storage / "catalog"
+    for name in ("local", "shared"):
+        agent = catalog / "agents" / f"{name}.md"
+        agent.parent.mkdir(parents=True, exist_ok=True)
+        agent.write_text(ROLE.replace("tester", name))
+    project = tmp_project / ".pi"
+    project.mkdir()
+    (project / OWNERSHIP).write_text('{"version":1,"skills":{}}')
+    (tmp_project / "ai-dotfiles.json").write_text(
+        '{"targets":["pi"],"packages":["agent:local"]}'
+    )
+    (tmp_storage / "global.json").write_text(
+        '{"targets":["pi"],"packages":["agent:shared"]}'
+    )
+    invoke("install")
+    invoke("install", "-g")
+    assert set(json.loads((project / REGISTRY).read_bytes())["roles"]) == {"local"}
+    shared = (profile / REGISTRY).read_bytes()
+    assert set(json.loads(shared)["roles"]) == {"shared"}
+    invoke("remove", "agent:local")
+    assert (profile / REGISTRY).read_bytes() == shared
+    assert (profile / EXTENSION).read_bytes() == TEMPLATE
+    assert not (project / EXTENSION).exists()
+
+
+def test_agent_owner_schema_refusal(scope: tuple[Path, Path, Path, list[str]]) -> None:
+    root, _, _, flags = scope
+    invoke("add", *flags, "agent:tester")
+    ownership = root / OWNERSHIP
+    record = json.loads(ownership.read_bytes())
+    record["version"] += 1
+    ownership.write_text(json.dumps(record))
+    original = (root / REGISTRY).read_bytes()
+    assert "Invalid Pi ownership" in invoke(
+        "remove", *flags, "agent:tester", expected=1
+    )
+    assert (root / REGISTRY).read_bytes() == original

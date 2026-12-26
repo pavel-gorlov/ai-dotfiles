@@ -93,3 +93,10 @@ Process: existing pytest and quality checks suffice.
   Pre-existing, do not fix in this branch: bootstrap stopped on a permissions
   change in an external hook, leaving two untracked .claude/skills links.
   Keep them out of source commits. No external profile edits.
+
+- **ai-139eg → ai-wtvxv.** Phase 1 gate passed on Pi 1.6.1 (279 tests,
+  including isolated native and loopback MCP). Project and user install own
+  ai-dotfiles/agents.json and extensions/ai-dotfiles-agents.js. Resources
+  match .ai-dotfiles-ownership.json agents.{registry,extension}.sha256.
+  No DSH edit needed because catalog_managed_paths reads iter_pi_local_paths.
+  Phase 1 exercises fixture JS. Phase 2 must supply the actual pi_agents.js.
