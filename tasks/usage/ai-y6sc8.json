@@ -1,0 +1,134 @@
+{
+  "format": 1,
+  "task": "ai-y6sc8",
+  "snapshot_at": "2026-12-27T14:18:05+00:00",
+  "last_exit": "2026-12-27T14:18:05+00:00",
+  "partial": {
+    "recorded": [],
+    "computed": []
+  },
+  "unparsed": 133,
+  "totals": {
+    "tokens": {
+      "gpt-6.2-sol": {
+        "input": 925,
+        "cache_read": 298176,
+        "cache_write": 0,
+        "output": 179,
+        "reasoning": 0
+      }
+    },
+    "time": {
+      "wall_clock": 2.0,
+      "active": 2.0,
+      "owner_wait": 0.0,
+      "idle": 0.0
+    },
+    "unattributed": {
+      "tokens": 0,
+      "share": 0.0
+    },
+    "stages": {
+      "skill": {},
+      "agent": {}
+    }
+  },
+  "intervals": {
+    "wall_clock": [
+      [
+        "2026-12-27T14:18:03+00:00",
+        "2026-12-27T14:18:05+00:00"
+      ]
+    ],
+    "active": [
+      [
+        "2026-12-27T14:18:03+00:00",
+        "2026-12-27T14:18:05+00:00"
+      ]
+    ],
+    "owner_wait": [],
+    "idle": []
+  },
+  "codex_roots": {
+    "01a2ae94-9995-7c31-ad7a-9f14a04fddcf": "01a2ae94-9995-7c31-ad7a-9f14a04fddcf"
+  },
+  "commits": [],
+  "uncommitted_tail": {
+    "tokens": {
+      "gpt-6.2-sol": {
+        "input": 925,
+        "cache_read": 298176,
+        "cache_write": 0,
+        "output": 179,
+        "reasoning": 0
+      }
+    },
+    "time": {
+      "wall_clock": 2.0,
+      "active": 2.0,
+      "owner_wait": 0.0,
+      "idle": 0.0
+    },
+    "after": null
+  },
+  "sessions": [
+    {
+      "harness": "codex",
+      "id": "01a2ae94-9995-7c31-ad7a-9f14a04fddcf",
+      "bound": true,
+      "first": "2026-12-25T19:02:01.280000+00:00",
+      "last": "2026-12-27T14:18:05.552000+00:00",
+      "tokens": {
+        "gpt-6.2-sol": {
+          "input": 925,
+          "cache_read": 298176,
+          "cache_write": 0,
+          "output": 179,
+          "reasoning": 0
+        }
+      },
+      "time": {
+        "wall_clock": 2.0,
+        "active": 2.0,
+        "owner_wait": 0.0,
+        "idle": 0.0
+      },
+      "stages": {
+        "skill": {},
+        "agent": {}
+      },
+      "unattributed": {
+        "tokens": 0,
+        "share": 0.0
+      },
+      "unparsed": 133,
+      "caveats": [
+        "autocompaction tokens are missing from Codex totals"
+      ],
+      "intervals": {
+        "active": [
+          [
+            "2026-12-27T14:18:03+00:00",
+            "2026-12-27T14:18:05+00:00"
+          ]
+        ],
+        "owner_wait": []
+      },
+      "slices": [
+        {
+          "at": null,
+          "subject": null,
+          "tokens": {
+            "gpt-6.2-sol": {
+              "input": 925,
+              "cache_read": 298176,
+              "cache_write": 0,
+              "output": 179,
+              "reasoning": 0
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
