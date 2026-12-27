@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "ai-dotfiles"
-version = "0.7.0"
+version = "0.8.0"
 description = "Package manager for Claude Code configuration"
 authors = ["Pavel Gorlov"]
 readme = "README.md"
