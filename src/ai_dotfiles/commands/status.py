@@ -653,8 +653,6 @@ def _run_status(is_global: bool) -> None:
         ui.info("  Pi target (global)" if is_global else "  Pi target")
         for label in pi_plan.report.drift:
             ui.info(f"    {_BROKEN} {label}")
-        for skipped in pi_plan.report.skipped:
-            ui.warn(f"    [SKIPPED] Pi {skipped}")
         if not pi_plan.report.drift:
             if pi_plan.report.resources:
                 for path in pi_plan.report.resources:

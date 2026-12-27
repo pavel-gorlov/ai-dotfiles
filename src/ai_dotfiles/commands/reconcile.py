@@ -178,8 +178,6 @@ def _run_reconcile_global(*, check: bool, strict: bool = False) -> None:
 
 
 def _print_pi_check(report: PiReport, *, global_scope: bool = False) -> int:
-    for skipped in report.skipped:
-        ui.warn(f"  [SKIPPED] Pi {skipped}")
     if not report.drift:
         ui.info("Pi artefacts up to date.")
         return 0

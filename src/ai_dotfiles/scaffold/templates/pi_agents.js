@@ -64,6 +64,18 @@ function readRole(root, scope, name) {
     throw new Error(`Unsupported Pi agent: ${scope}/${name}`);
   }
   const sections = [role.prompt];
+  // Isolated children disable extension discovery. Pass only managed rule data
+  // from the selected role's scope, never an ambient parent system prompt.
+  const rulesHash = ownership.rules?.registry?.sha256;
+  if (ownership.rules) {
+    const rules = regular(join(root, "ai-dotfiles", "rules.json"));
+    const data = JSON.parse(rules);
+    if (digest(rules) !== rulesHash ||
+        data.version !== 1 || data.scope !== scope || typeof data.prompt !== "string") {
+      throw new Error(`Invalid Pi rules in ${scope} scope`);
+    }
+    sections.push(data.prompt);
+  }
   for (const skill of role.skills) {
     const path = join(skill.root, "SKILL.md");
     const content = regular(path);
@@ -73,7 +85,7 @@ function readRole(root, scope, name) {
     }
     sections.push(`Skill ${skill.name}. Resolve relative paths against ${skill.root}:\n${skill.text}`);
   }
-  return { role, extension, registryHash, extensionHash, prompt: sections.join("\n\n") };
+  return { role, extension, registryHash, extensionHash, rulesHash, prompt: sections.join("\n\n") };
 }
 
 function childArgs(model, tools, extension) {
@@ -202,9 +214,9 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent,
   if (scope === "project" && realpathSync(root) !== root) {
     throw new Error("Unexpected Pi project directory");
   }
-  const { role, extension, registryHash, extensionHash, prompt } = readRole(root, scope, name);
+  const { role, extension, registryHash, extensionHash, rulesHash, prompt } = readRole(root, scope, name);
   if (parent && scope === "project" && (parent.registryHash !== registryHash ||
-      parent.extensionHash !== extensionHash)) {
+      parent.extensionHash !== extensionHash || parent.rulesHash !== rulesHash)) {
     throw new Error("Project registry or extension changed during delegation");
   }
   if (!ctx.model) throw new Error("No active Pi model");
@@ -226,7 +238,7 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent,
     writeFileSync(guard, extension);
     writeFileSync(config, JSON.stringify({
       provider, id, tools, prompt, name, scope, depth, cwd: ctx.cwd,
-      ...(coordinator && scope === "project" ? { trustedRoot: cwd, registryHash, extensionHash } : {}),
+      ...(coordinator && scope === "project" ? { trustedRoot: cwd, registryHash, extensionHash, rulesHash } : {}),
     }));
     const args = childArgs(ctx.model, tools, guard);
     const text = await runChild(args, ctx.cwd, task, signal, config);

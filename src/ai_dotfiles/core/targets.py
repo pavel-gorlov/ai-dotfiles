@@ -33,7 +33,7 @@ class Target(Enum):
     ``CLAUDE`` is the original and default target (a manifest with no
     ``targets`` field resolves to ``["claude"]``). ``CODEX`` is the
     OpenAI Codex CLI target. ``DSH`` is DeepSeek Harness, supported in
-    both project and user scope. ``PI`` is the project-scoped Pi target.
+    both project and user scope. ``PI`` supports both project and user scope.
     """
 
     CLAUDE = "claude"
@@ -122,7 +122,7 @@ RENDER_POLICY: dict[Target, dict[ElementType, ElementRenderPolicy]] = {
         ElementType.DOMAIN: ElementRenderPolicy(RenderMode.DISPATCH, None),
         ElementType.SKILL: ElementRenderPolicy(RenderMode.SYMLINK, "skills"),
         ElementType.AGENT: ElementRenderPolicy(RenderMode.RENDER, "ai-dotfiles"),
-        ElementType.RULE: ElementRenderPolicy(RenderMode.SKIP, None),
+        ElementType.RULE: ElementRenderPolicy(RenderMode.RENDER, "ai-dotfiles"),
     },
 }
 

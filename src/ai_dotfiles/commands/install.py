@@ -1157,10 +1157,8 @@ def _report_dsh_result(report: DshReconcileReport | None) -> None:
 
 
 def _report_pi_result(report: PiReport) -> None:
-    """Show the exact native paths and unsupported contributions."""
+    """Show the exact native Pi resource paths."""
     ui.info("Pi target:")
-    for skipped in report.skipped:
-        ui.warn(f"  [SKIPPED] Pi {skipped}")
     changed = set(report.changed_paths)
     resources = set(report.resources)
     for path in report.resources:

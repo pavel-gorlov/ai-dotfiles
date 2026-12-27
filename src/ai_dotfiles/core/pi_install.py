@@ -64,6 +64,12 @@ _AGENT_FILES = {
     "registry": Path("ai-dotfiles/agents.json"),
     "extension": Path("extensions/ai-dotfiles-agents.js"),
 }
+PI_RULE_VERSION = 1
+_RULE_FILES = {
+    "registry": Path("ai-dotfiles/rules.json"),
+    "extension": Path("extensions/ai-dotfiles-rules.js"),
+}
+_RESOURCE_GROUPS = {"agents": _AGENT_FILES, "rules": _RULE_FILES}
 _OWNERSHIP = _PI / ".ai-dotfiles-ownership.json"
 _LEGACY_TARGETS = {Target.CLAUDE.value, Target.CODEX.value, Target.DSH.value}
 type FileContent = bytes | str | None  # regular file, symlink, or absent
@@ -167,7 +173,6 @@ class PiFileChange:
 class PiReport:
     resources: tuple[Path, ...]  # relative to the project or profile
     drift: tuple[str, ...]
-    skipped: tuple[str, ...]
     changed_paths: tuple[Path, ...] = ()
 
 
@@ -200,7 +205,7 @@ class PiPlan:
     leaves: dict[Path, _Snapshot]
     skills: dict[Path, _Skill]
     hooks: PiHookPlan | None
-    agents: dict[Path, bytes]
+    generated: dict[Path, bytes]
     mcp: PiMcpPlan | None
     changes: tuple[PiFileChange, ...]
     report: PiReport
@@ -433,27 +438,12 @@ def _bundle_sources(element: Element, catalog: Path) -> Iterator[Path]:
                 yield entry
 
 
-def _skill_skips(element: Element, catalog: Path) -> Iterator[str]:
-    if element.type is ElementType.RULE:
-        yield f"{element.raw}: no native Pi catalog adapter"
-    elif element.type is ElementType.DOMAIN:
-        domain = resolve_source_path(element, catalog)
-        location = domain / "rules"
-        stamp = _lstat(location)
-        if stamp is not None and stat.S_ISDIR(stamp.mode):
-            for member in sorted(location.glob("*.md")):
-                if member.name != "README.md" and not member.name.startswith("."):
-                    relative = member.relative_to(catalog)
-                    yield f"{relative}: no native Pi catalog adapter"
-
-
 def _collect_skills(
     elements: Iterable[Element], catalog: Path, skills_path: Path
-) -> tuple[dict[Path, _Skill], dict[str, Path], tuple[str, ...]]:
+) -> tuple[dict[Path, _Skill], dict[str, Path]]:
     skills: dict[Path, _Skill] = {}
     names: dict[str, Path] = {}
     seen_sources: set[Path] = set()
-    skipped: list[str] = []
     for element in elements:
         for bundle in _bundle_sources(element, catalog):
             if bundle in seen_sources:
@@ -477,8 +467,7 @@ def _collect_skills(
             skills[destination] = _Skill(
                 source, str(bundle), fingerprint, PI_SKILL_GENERATOR_VERSION
             )
-        skipped.extend(_skill_skips(element, catalog))
-    return skills, names, tuple(dict.fromkeys(skipped))
+    return skills, names
 
 
 def _check_unmanaged_skill_names(
@@ -541,7 +530,7 @@ def iter_pi_skill_pairs(
 ) -> Iterator[tuple[Path, Path]]:
     """Resolve the complete bundle paths discoverable by native Pi."""
     try:
-        skills, _, _ = _collect_skills([element], catalog.resolve(), _SKILLS)
+        skills, _ = _collect_skills([element], catalog.resolve(), _SKILLS)
     except OSError as exc:
         raise SourceError(f"Cannot read Pi catalog {catalog}: {exc}") from exc
     for path, skill in skills.items():
@@ -593,7 +582,7 @@ def _load_ownership(
         if (
             not isinstance(raw, dict)
             or not required <= raw.keys()
-            or not raw.keys() <= required | {"hooks", "mcp", "agents"}
+            or not raw.keys() <= required | {"hooks", "mcp"} | _RESOURCE_GROUPS.keys()
             or ("scope" in raw and raw["scope"] != layout.scope)
             or type(raw["version"]) is not int
             or raw["version"] != _OWNERSHIP_VERSION
@@ -641,16 +630,16 @@ def _load_ownership(
             result[path] = _Skill(source, link, fingerprint, generator)
         hooks = _generated_entry(raw["hooks"], "hooks") if "hooks" in raw else None
         mcp = load_mcp_ownership(raw["mcp"]) if "mcp" in raw else None
-        agents: dict[Path, _GeneratedOwnership] = {}
-        if "agents" in raw:
-            entries = raw["agents"]
-            if not isinstance(entries, dict) or entries.keys() != _AGENT_FILES.keys():
-                raise ValueError("invalid agent resources")
+        generated: dict[Path, _GeneratedOwnership] = {}
+        for group, files in _RESOURCE_GROUPS.items():
+            if group not in raw:
+                continue
+            entries = raw[group]
+            if not isinstance(entries, dict) or entries.keys() != files.keys():
+                raise ValueError(f"invalid {group} resources")
             for key, entry in entries.items():
-                agents[layout.directory / _AGENT_FILES[key]] = _generated_entry(
-                    entry, key
-                )
-        return result, hooks, mcp, agents
+                generated[layout.directory / files[key]] = _generated_entry(entry, key)
+        return result, hooks, mcp, generated
     except ValueError as exc:
         raise ConfigError(
             f"Invalid Pi ownership registry {layout.ownership}: {exc}"
@@ -665,7 +654,7 @@ def iter_pi_local_paths(root: Path) -> Iterator[Path]:
     registry = _snapshot(root / _OWNERSHIP, read_file=True)
     if registry.stamp is None:
         return
-    skills, hooks, mcp, agents = _load_ownership(registry, _PROJECT_LAYOUT)
+    skills, hooks, mcp, generated = _load_ownership(registry, _PROJECT_LAYOUT)
     yield _OWNERSHIP
     skills_dir = _lstat(root / _SKILLS)
     if skills_dir is not None and stat.S_ISDIR(skills_dir.mode):
@@ -673,7 +662,7 @@ def iter_pi_local_paths(root: Path) -> Iterator[Path]:
             if _snapshot(root / path).content == skill.link:
                 yield path
 
-    for path, owned in agents.items():
+    for path, owned in generated.items():
         parent = _lstat(root / path.parent)
         if parent is not None and stat.S_ISDIR(parent.mode):
             data = _snapshot(root / path, read_file=True).content
@@ -712,18 +701,77 @@ def _collect_hooks(
     )
 
 
-def _agent_template() -> bytes:
-    template = resources.files("ai_dotfiles.scaffold.templates").joinpath(
-        "pi_agents.js"
-    )
+def _extension_template(name: str) -> bytes:
+    template = resources.files("ai_dotfiles.scaffold.templates").joinpath(name)
     try:
         return template.read_bytes()
     except OSError as exc:
-        raise SourceError(f"Cannot read packaged Pi agent extension: {exc}") from exc
+        raise SourceError(f"Cannot read packaged Pi extension {name}: {exc}") from exc
 
 
-def _collect_agents(
-    elements: Iterable[Element],
+def _markdown_sources(
+    elements: Iterable[Element], catalog: Path, kind: ElementType
+) -> Iterator[Path]:
+    """Collect standalone and domain members once, in manifest order."""
+    seen: set[Path] = set()
+    for element in elements:
+        if element.type is kind:
+            path = resolve_source_path(element, catalog)
+            _source_dir(catalog, path.parent)
+            members = [path]
+        elif element.type is ElementType.DOMAIN:
+            folder = resolve_source_path(element, catalog) / f"{kind.value}s"
+            if not _source_dir(catalog, folder, optional=True):
+                continue
+            members = [
+                p
+                for p in sorted(folder.iterdir())
+                if p.suffix == ".md"
+                and not p.name.startswith(".")
+                and p.name != "README.md"
+            ]
+        else:
+            continue
+        for member in members:
+            if member not in seen:
+                seen.add(member)
+                yield member
+
+
+def _read_catalog_file(path: Path) -> bytes:
+    data = _snapshot(path, read_file=True).content
+    if not isinstance(data, bytes):
+        raise SourceError(f"Pi requires a regular source file at {path}")
+    return data
+
+
+def _rule_context(elements: Iterable[Element], catalog: Path, scope: PiScope) -> str:
+    """Keep instructions as data, including any applicability metadata."""
+    sections: list[str] = []
+    try:
+        for path in _markdown_sources(elements, catalog, ElementType.RULE):
+            try:
+                text = _read_catalog_file(path).decode("utf-8-sig").strip()
+            except UnicodeDecodeError as exc:
+                raise SourceError(f"Invalid UTF-8 in Pi rule {path}") from exc
+            if not text or "\x00" in text:
+                raise SourceError(f"Invalid Pi rule at {path}: empty or contains NUL")
+            label = path.relative_to(catalog).as_posix()
+            sections.append(f"## {label}\n\n{text}")
+    except OSError as exc:
+        raise SourceError(f"Cannot read Pi rules: {exc}") from exc
+    if not sections:
+        return ""
+    header = (
+        f"# ai-dotfiles rules ({scope})\n"
+        "Apply each rule within its stated scope. For rules with paths metadata, "
+        "apply the instructions only when working with matching paths."
+    )
+    return "\n\n".join([header, *sections])
+
+
+def _collect_generated(
+    elements: Sequence[Element],
     catalog: Path,
     skills: dict[Path, _Skill],
     names: dict[str, Path],
@@ -734,13 +782,23 @@ def _collect_agents(
         catalog,
         {name: Path(skills[path].link) for name, path in names.items()},
     )
-    if not roles:
-        return {}
-    registry = render_registry(layout.scope, roles)
-    return {
-        layout.directory / _AGENT_FILES["registry"]: registry,
-        layout.directory / _AGENT_FILES["extension"]: _agent_template(),
-    }
+    files: dict[Path, bytes] = {}
+    if roles:
+        files[layout.directory / _AGENT_FILES["registry"]] = render_registry(
+            layout.scope, roles
+        )
+        files[layout.directory / _AGENT_FILES["extension"]] = _extension_template(
+            "pi_agents.js"
+        )
+    rules = _rule_context(elements, catalog, layout.scope)
+    if rules:
+        files[layout.directory / _RULE_FILES["registry"]] = _json_bytes(
+            {"version": PI_RULE_VERSION, "scope": layout.scope, "prompt": rules}
+        )
+        files[layout.directory / _RULE_FILES["extension"]] = _extension_template(
+            "pi_rules.js"
+        )
+    return files
 
 
 def _plan_generated(
@@ -805,10 +863,7 @@ def _collect_mcp(
 ) -> PiMcpPlan | None:
     def read_source(path: Path) -> bytes:
         _source_dir(catalog, path.parent)
-        current = _snapshot(path, read_file=True)
-        if not isinstance(current.content, bytes):
-            raise SourceError(f"Pi requires a regular MCP source file at {path}")
-        return current.content
+        return _read_catalog_file(path)
 
     return collect_pi_mcp(
         list(packages), catalog, read_source, user_scope=scope == "user"
@@ -905,15 +960,15 @@ def _plan_pi_resources(
         parents[path] = stamp
 
     registry = _snapshot(root / layout.ownership, read_file=True)
-    recorded, recorded_hooks, recorded_mcp, recorded_agents = _load_ownership(
+    recorded, recorded_hooks, recorded_mcp, recorded_generated = _load_ownership(
         registry, layout
     )
     storage_root = catalog.parent.absolute()
     if enabled:
         catalog = catalog.resolve()
     elements = parse_elements(list(packages)) if enabled else []
-    skills, names, skipped = _collect_skills(elements, catalog, layout.skills)
-    agents = _collect_agents(elements, catalog, skills, names, layout)
+    skills, names = _collect_skills(elements, catalog, layout.skills)
+    generated = _collect_generated(elements, catalog, skills, names, layout)
     hooks = _collect_hooks(storage_root, elements, scope=layout.scope)
     mcp = _collect_mcp(packages, catalog, scope=layout.scope) if enabled else None
     changes: list[PiFileChange] = []
@@ -944,23 +999,31 @@ def _plan_pi_resources(
                 drift.append(f"{path} STALE (source changed)")
 
     _check_unmanaged_skill_names(root, layout.skills, names, recorded)
-    agent_ownership: dict[Path, _GeneratedOwnership] = {}
-    for agent_path in sorted(agents.keys() | recorded_agents.keys()):
-        data = agents.get(agent_path)
+    generators = {
+        layout.directory / path: version
+        for files, version in (
+            (_AGENT_FILES, PI_AGENT_VERSION),
+            (_RULE_FILES, PI_RULE_VERSION),
+        )
+        for path in files.values()
+    }
+    generated_ownership: dict[Path, _GeneratedOwnership] = {}
+    for resource_path in sorted(generated.keys() | recorded_generated.keys()):
+        data = generated.get(resource_path)
         owned = _plan_generated(
             root,
-            agent_path,
+            resource_path,
             data,
             None,
-            PI_AGENT_VERSION,
-            recorded_agents.get(agent_path),
+            generators[resource_path],
+            recorded_generated.get(resource_path),
             parents,
             leaves,
             changes,
             drift,
         )
         if owned:
-            agent_ownership[agent_path] = owned
+            generated_ownership[resource_path] = owned
     hook_ownership = _plan_generated(
         root,
         layout.hooks,
@@ -978,13 +1041,13 @@ def _plan_pi_resources(
     )
     has_resources = (
         bool(skills)
-        or bool(agents)
+        or bool(generated)
         or hook_ownership is not None
         or mcp_ownership is not None
     )
     if (
         skills != recorded
-        or agent_ownership != recorded_agents
+        or generated_ownership != recorded_generated
         or hook_ownership != recorded_hooks
         or mcp_ownership != recorded_mcp
         or (not has_resources and registry.stamp is not None)
@@ -997,11 +1060,12 @@ def _plan_pi_resources(
         }
         if layout.scope == "user":
             updated_ownership["scope"] = layout.scope
-        if agent_ownership:
-            updated_ownership["agents"] = {
-                name: asdict(agent_ownership[layout.directory / path])
-                for name, path in _AGENT_FILES.items()
-            }
+        for group, files in _RESOURCE_GROUPS.items():
+            if layout.directory / files["registry"] in generated_ownership:
+                updated_ownership[group] = {
+                    name: asdict(generated_ownership[layout.directory / path])
+                    for name, path in files.items()
+                }
         if hook_ownership is not None:
             updated_ownership["hooks"] = asdict(hook_ownership)
         if mcp_ownership is not None:
@@ -1013,7 +1077,7 @@ def _plan_pi_resources(
         if not drift:
             drift.append(f"{layout.ownership} STALE (no resources remain)")
 
-    resources = set(skills) | agents.keys()
+    resources = set(skills) | generated.keys()
     if hooks is not None:
         resources.add(layout.hooks)
     if mcp_ownership is not None:
@@ -1031,10 +1095,10 @@ def _plan_pi_resources(
         leaves,
         skills,
         hooks,
-        agents,
+        generated,
         mcp,
         tuple(changes),
-        PiReport(tuple(sorted(resources)), tuple(drift), skipped),
+        PiReport(tuple(sorted(resources)), tuple(drift)),
         layout,
         global_paths,
     )
@@ -1835,14 +1899,14 @@ def _revalidate_pi_sources(plan: PiPlan) -> None:
     if not plan.enabled:
         return
     elements = parse_elements(list(plan.packages))
-    skills, names, _ = _collect_skills(elements, plan.catalog, plan.layout.skills)
+    skills, names = _collect_skills(elements, plan.catalog, plan.layout.skills)
     if skills != plan.skills:
         raise ConfigError("Pi skill sources changed after preflight")
     if (
-        _collect_agents(elements, plan.catalog, skills, names, plan.layout)
-        != plan.agents
+        _collect_generated(elements, plan.catalog, skills, names, plan.layout)
+        != plan.generated
     ):
-        raise ConfigError("Pi agent sources changed after preflight")
+        raise ConfigError("Pi agent or rule sources changed after preflight")
     _check_unmanaged_skill_names(plan.root, plan.layout.skills, names, plan.leaves)
     if (
         _collect_hooks(plan.storage_root, elements, scope=plan.layout.scope)
@@ -1874,7 +1938,6 @@ def apply_pi_project(
     return PiReport(
         plan.report.resources,
         plan.report.drift,
-        plan.report.skipped,
         tuple(change.path for change in changes if change.path != manifest_path),
     )
 
@@ -1999,7 +2062,6 @@ def _apply_pi_global(
     return PiReport(
         plan.report.resources,
         plan.report.drift,
-        plan.report.skipped,
         tuple(change.path for change in plan.changes),
     )
 

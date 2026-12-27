@@ -32,7 +32,12 @@ def installed(
             catalog,
             tmp_storage / "global.json",
             ["-g"],
-            ["skill:orchestrate", "agent:team-lead", "agent:git-workflow-assistant"],
+            [
+                "skill:orchestrate",
+                "agent:team-lead",
+                "agent:git-workflow-assistant",
+                "rule:policy",
+            ],
         ),
         (
             "project",
@@ -49,6 +54,8 @@ def installed(
             "---\nname: orchestrate\ndescription: Coordinate.\n---\n"
             f"PRELOAD_{scope} Read ./references/runner.md"
         )
+        (root / "rules").mkdir()
+        (root / "rules/policy.md").write_text(f"Apply RULE_{scope} once.")
         agents = root / "agents"
         agents.mkdir()
         (agents / "team-lead.md").write_text(
@@ -118,6 +125,12 @@ def test_named_roles(
     assert all(r["model"] == "fixture" for r in requests)
     assert not list(profile.parent.glob("ai-dotfiles-agent-*"))
     parent = json.dumps(requests[0])
+    for origin in ("user", "project"):
+        marker = f"RULE_{origin}"
+        assert parent.count(marker) == 1
+        assert json.dumps(requests[-1]).count(marker) == 1
+        for request in requests[1:-1]:
+            assert json.dumps(request).count(marker) == int(origin == scope)
     for marker in ["PROJECT_SENTINEL", "PROFILE_SENTINEL", "PARENT_HISTORY"]:
         assert marker in parent
         assert all(marker not in json.dumps(r) for r in requests[1:-1])
@@ -146,6 +159,19 @@ def test_named_roles(
     assert "child-result" in json.dumps(requests[3]["messages"][-1])
 
 
+def test_untrusted_project_rules_stay_out_of_context(
+    installed: tuple[Path, Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],  # noqa: F811
+) -> None:
+    project, profile, _ = installed
+    (profile / "trust.json").unlink()
+    url, requests, params = provider
+    params["name"] = "git-workflow-assistant"
+    run_pi(project, profile, url, "--no-approve")
+    assert "RULE_user" in json.dumps(requests[0])
+    assert "RULE_project" not in json.dumps(requests)
+
+
 def test_retire_agents(installed: tuple[Path, Path, Path]) -> None:
     project, profile, _ = installed
     local = project / ".pi"
@@ -156,7 +182,12 @@ def test_retire_agents(installed: tuple[Path, Path, Path]) -> None:
         (
             profile,
             ["-g"],
-            ["agent:team-lead", "agent:git-workflow-assistant", "skill:orchestrate"],
+            [
+                "agent:team-lead",
+                "agent:git-workflow-assistant",
+                "skill:orchestrate",
+                "rule:policy",
+            ],
         ),
     ]:
         invoke("remove", *flags, *packages)
@@ -164,6 +195,8 @@ def test_retire_agents(installed: tuple[Path, Path, Path]) -> None:
             invoke("reconcile", *flags)
             assert not (root / REGISTRY).exists()
             assert not (root / EXTENSION).exists()
+            assert not (root / "ai-dotfiles/rules.json").exists()
+            assert not (root / "extensions/ai-dotfiles-rules.js").exists()
             assert (root / "extensions/private.js").read_text() == "// private"
         if root == local:
             assert (profile / REGISTRY).is_file() and (profile / EXTENSION).is_file()

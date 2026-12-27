@@ -5,14 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
 import yaml  # type: ignore[import-untyped]
 
-from ai_dotfiles.core.elements import Element, ElementType, resolve_source_path
+from ai_dotfiles.core.elements import Element, ElementType
 from ai_dotfiles.core.errors import SourceError
 
 PI_AGENT_VERSION = 1
@@ -37,35 +37,6 @@ class PiRole:
     sha256: str
     tools: tuple[str, ...] | None
     skills: tuple[PiSkill, ...]
-
-
-def _sources(elements: Iterable[Element], catalog: Path) -> Iterator[Path]:
-    from ai_dotfiles.core.pi_install import _source_dir
-
-    for element in elements:
-        if element.type is ElementType.AGENT:
-            path = resolve_source_path(element, catalog)
-            _source_dir(catalog, path.parent)
-            yield path
-        elif element.type is ElementType.DOMAIN:
-            agents = resolve_source_path(element, catalog) / "agents"
-            if _source_dir(catalog, agents, optional=True):
-                for entry in sorted(agents.iterdir()):
-                    if (
-                        entry.suffix == ".md"
-                        and not entry.name.startswith(".")
-                        and entry.name != "README.md"
-                    ):
-                        yield entry
-
-
-def _read(path: Path) -> bytes:
-    from ai_dotfiles.core.pi_install import _snapshot
-
-    data = _snapshot(path, read_file=True).content
-    if not isinstance(data, bytes):
-        raise SourceError(f"Pi requires a regular source file at {path}")
-    return data
 
 
 def _metadata(text: str) -> tuple[dict[str, object], str]:
@@ -116,7 +87,7 @@ def _names(value: object) -> tuple[str, ...]:
 
 
 def _skill(name: str, catalog: Path, skills: Mapping[str, Path]) -> PiSkill:
-    from ai_dotfiles.core.pi_install import _source_dir
+    from ai_dotfiles.core.pi_install import _read_catalog_file, _source_dir
 
     if not _NAME.fullmatch(name) or name not in skills:
         raise ValueError(f"missing or invalid selected Pi skill {name!r}")
@@ -124,7 +95,7 @@ def _skill(name: str, catalog: Path, skills: Mapping[str, Path]) -> PiSkill:
     if not root.is_relative_to(catalog) or ".." in root.parts:
         raise ValueError(f"Pi skill {name!r} escapes catalog")
     _source_dir(catalog, root)
-    data = _read(root / "SKILL.md")
+    data = _read_catalog_file(root / "SKILL.md")
     text = data.decode("utf-8-sig")
     if not text.strip() or "\x00" in text:
         raise ValueError(f"invalid Pi skill text for {name!r}")
@@ -132,7 +103,9 @@ def _skill(name: str, catalog: Path, skills: Mapping[str, Path]) -> PiSkill:
 
 
 def _role(path: Path, catalog: Path, skills: Mapping[str, Path]) -> PiRole:
-    data = _read(path)
+    from ai_dotfiles.core.pi_install import _read_catalog_file
+
+    data = _read_catalog_file(path)
     text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     fields, prompt = _metadata(text)
     name = fields.get("name")
@@ -160,9 +133,11 @@ def resolve_roles(
     elements: Iterable[Element], catalog: Path, skills: Mapping[str, Path]
 ) -> dict[str, PiRole]:
     """Use validated skill names mapped to catalog bundle roots in this scope."""
+    from ai_dotfiles.core.pi_install import _markdown_sources
+
     roles: dict[str, PiRole] = {}
     try:
-        for path in sorted(set(_sources(elements, catalog))):
+        for path in sorted(_markdown_sources(elements, catalog, ElementType.AGENT)):
             try:
                 role = _role(path, catalog, skills)
             except (ValueError, yaml.YAMLError, RecursionError) as exc:

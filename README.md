@@ -164,7 +164,7 @@ in both scopes.
 |-----------------|-------------|-----------|-----|----|
 | `commit` skill from `@gitflow` | `.claude/skills/commit/` → symlink/copy | `.agents/skills/commit/` — generated `SKILL.md` + copied support | `.dsh/skills/commit/` — whole native bundle, link/copy | `skills/commit/` — whole bundle symlink |
 | `agent:reviewer` | `.claude/agents/reviewer.md` → symlink/copy | `.codex/agents/reviewer.toml` | Named stock child tool `ai_dotfiles_agent_reviewer` | `ai_dotfiles_agent` with `name: reviewer` |
-| Rules | `.claude/rules/<name>.md` | [Codex rule classes](#codex-rule-support) | Shared always-on blocks or DSH-only literal sections; path gaps reported | Skipped |
+| Rules | `.claude/rules/<name>.md` | [Codex rule classes](#codex-rule-support) | Shared always-on blocks or DSH-only literal sections; path gaps reported | Managed system prompt extension |
 | Command hooks | `.claude/settings.json` | `.codex/hooks.json` (twin events; `if` dropped) | Combined owned `hooks.json`, seven native events | `extensions/ai-dotfiles-hooks.js` for supported hooks |
 | `settings.fragment.json` | Deep merge | Managed config, hooks and bounded exec rules | Supported env + exact whole-tool deny/ask; other fields reported | Supported hooks |
 | `mcp.fragment.json` | Project `.mcp.json` | `[mcp_servers]` in `config.toml` | Native stdio/Streamable HTTP client rows | `mcp.json` with stdio or Streamable HTTP entries |
@@ -264,6 +264,7 @@ Use the same profile when installing and starting Pi.
 |--------------|--------------------------|
 | `skills/<name>/` | Symlinks to complete catalog skill bundles |
 | `extensions/ai-dotfiles-agents.js` and `ai-dotfiles/agents.json` | Agent tool and user role registry |
+| `extensions/ai-dotfiles-rules.js` and `ai-dotfiles/rules.json` | Catalog rules for the system prompt |
 | `extensions/ai-dotfiles-hooks.js` | The bridge for supported `@gitflow` and `@taskmanager` hooks |
 | `mcp.json` | Selected domains' stdio and Streamable HTTP server entries |
 | `.ai-dotfiles-ownership.json` | The inventory used to refresh and retire these resources |
@@ -307,6 +308,26 @@ namespace, Pi keeps the global entry and reports the conflict. With MCP
 enabled, run `pi mcp list --json` to check the expected server's `scope`,
 connection `state` and any reported `errors`.
 [Pi MCP configuration](https://raw.githubusercontent.com/earendil-works/pi/v1.6.1/packages/coding-agent/docs/mcp.md)
+
+### Pi catalog rules
+
+Use `ai-dotfiles add rule:engineering-principles` to select one rule or
+`ai-dotfiles add @gitflow` to include the domain's `rules/*.md`. Add `-g`
+for the user profile. After upgrading, run `ai-dotfiles reconcile -g` for the
+profile and `ai-dotfiles reconcile` in each Pi project. Start a fresh Pi session
+with extensions enabled.
+
+`extensions/ai-dotfiles-rules.js` appends the Markdown from
+`ai-dotfiles/rules.json` to Pi's system prompt before each turn. The profile
+and trusted project contribute separate sections. Existing `AGENTS.md` and
+`APPEND_SYSTEM.md` files are preserved. An isolated `ai_dotfiles_agent` child
+receives the managed rules for its selected scope alongside its role and skills.
+
+All selected rules consume context, including their frontmatter. Pi receives
+`paths` as instructions for the model to apply when matching files are involved.
+The extension does not filter the prompt by glob or enforce permissions.
+Inspect the registry to see the selected sources. Remove a rule or domain
+with `ai-dotfiles remove` and restart Pi to drop its instructions.
 
 ### Calling catalog agents in Pi
 
@@ -389,6 +410,7 @@ and you want both targets. `@gitflow` provides the `commit` skill.
 |--------------|--------------------------|
 | `.pi/skills/<name>/` | A symlink to the complete catalog skill bundle, including its references and scripts, regardless of `link_mode` |
 | `.pi/extensions/ai-dotfiles-agents.js` and `.pi/ai-dotfiles/agents.json` | Agent tool and project role registry |
+| `.pi/extensions/ai-dotfiles-rules.js` and `.pi/ai-dotfiles/rules.json` | Catalog rules for the system prompt |
 | `.pi/extensions/ai-dotfiles-hooks.js` | A bridge for the supported `@gitflow` and `@taskmanager` hooks |
 | `.pi/mcp.json` | Owned MCP server entries from installed domains for stdio or Streamable HTTP |
 
@@ -397,13 +419,11 @@ or retire. Replacing an owned symlink or generated extension, editing a
 managed MCP entry, or colliding with a user-owned name causes a conflict.
 For managed changes, edit the catalog source and run `ai-dotfiles reconcile`.
 To disable the target, remove `"pi"` from `targets` and run the same command.
-The managed `.gitignore` block covers owned Pi links, generated hooks and agent files, the
+The managed `.gitignore` block covers owned Pi links, generated hooks, agents and rules, the
 ownership file and fully generated MCP configuration. It keeps user-authored
 skills and shared MCP files visible to Git.
 
-Catalog rules appear as `[SKIPPED] Pi`. The adapter covers catalog
-agents, skills, the supported hooks and MCP entries. Claude permissions, other
-settings, arbitrary hooks and local Claude migration are outside its scope.
+Claude permissions, other settings, arbitrary hooks and local Claude migration are outside its scope.
 The bridge runs on model tool events in a trusted Pi session. For example,
 the Taskmanager collision check can block a model Bash call and the Gitflow
 PR review hook can add context after successful PR creation.

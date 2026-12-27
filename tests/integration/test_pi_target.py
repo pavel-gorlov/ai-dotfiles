@@ -26,8 +26,8 @@ def pi_project(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[Path, Path]:
     monkeypatch.setattr(
-        "ai_dotfiles.core.pi_install._agent_template",
-        lambda: b"export default function() {}",
+        "ai_dotfiles.core.pi_install._extension_template",
+        lambda name: b"export default function() {}",
     )
     monkeypatch.chdir(tmp_project)
     monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
@@ -115,14 +115,17 @@ def test_pi_add_install_remove_manage_complete_bundles_and_dependencies(
     for folder, member in (("agents", "tester.md"), ("rules", "always.md")):
         (domain / folder).mkdir()
         (domain / folder / member).write_text(
-            AGENT if folder == "agents" else "Unsupported by Pi", encoding="utf-8"
+            AGENT if folder == "agents" else "Apply suite policy.", encoding="utf-8"
         )
 
     added = invoke("add", "@suite")
     assert "skill:base (pulled in as a dependency)" in added.output
     assert "tester" in json.loads((project / REGISTRY).read_bytes())["roles"]
     assert (project / EXTENSION).is_file()
-    assert "[SKIPPED] Pi suite/rules/always.md" in added.output
+    assert (
+        "suite/rules/always.md" in (project / ".pi/ai-dotfiles/rules.json").read_text()
+    )
+    assert "[SKIPPED] Pi" not in added.output
     bundle = project / SKILLS / "primary"
     assert os.readlink(bundle) == str(source)
     assert (bundle / "scripts" / "run.sh").stat().st_mode & 0o777 == 0o755
@@ -210,13 +213,13 @@ def test_pi_rejects_catalog_skill_collisions_before_mutation(
     assert not (project / ".agents").exists()
 
 
-def test_pi_deduplicates_the_same_source_and_skips_only_standalone_rule(
+def test_pi_deduplicates_the_same_source_and_installs_standalone_rule(
     pi_project: tuple[Path, Path],
 ) -> None:
     project, catalog = pi_project
     source = make_skill(catalog / "skills" / "fixture")
     (catalog / "rules").mkdir()
-    (catalog / "rules" / "policy.md").touch()
+    (catalog / "rules" / "policy.md").write_text("Apply policy.")
     (catalog / "agents").mkdir()
     (catalog / "agents" / "tester.md").write_text(AGENT)
     write_project(
@@ -225,7 +228,8 @@ def test_pi_deduplicates_the_same_source_and_skips_only_standalone_rule(
         ["skill:fixture", "skill: fixture", "rule:policy", "agent:tester"],
     )
     output = invoke("install", "--strict").output
-    assert "[SKIPPED] Pi rule:policy" in output
+    assert "ai-dotfiles/rules.json" in output
+    assert "[SKIPPED] Pi" not in output
     assert "tester" in json.loads((project / REGISTRY).read_bytes())["roles"]
     assert (project / EXTENSION).is_file()
     assert list((project / SKILLS).iterdir()) == [project / SKILLS / "fixture"]

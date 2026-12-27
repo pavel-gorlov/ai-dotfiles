@@ -34,7 +34,7 @@ def scope(
 ) -> tuple[Path, Path, Path, list[str]]:
     profile = tmp_claude_home / "profile"
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(profile))
-    monkeypatch.setattr(pi_install, "_agent_template", lambda: TEMPLATE)
+    monkeypatch.setattr(pi_install, "_extension_template", lambda name: TEMPLATE)
     monkeypatch.chdir(tmp_project)
     source = tmp_storage / "catalog/agents/tester.md"
     source.parent.mkdir(parents=True)
@@ -163,7 +163,7 @@ def test_scope_isolation_and_old_ownership(
     monkeypatch.chdir(tmp_project)
     profile = tmp_claude_home / "profile"
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(profile))
-    monkeypatch.setattr(pi_install, "_agent_template", lambda: TEMPLATE)
+    monkeypatch.setattr(pi_install, "_extension_template", lambda name: TEMPLATE)
     catalog = tmp_storage / "catalog"
     for name in ("local", "shared"):
         agent = catalog / "agents" / f"{name}.md"
@@ -201,3 +201,64 @@ def test_agent_owner_schema_refusal(scope: tuple[Path, Path, Path, list[str]]) -
         "remove", *flags, "agent:tester", expected=1
     )
     assert (root / REGISTRY).read_bytes() == original
+
+
+RULE_DATA = Path("ai-dotfiles/rules.json")
+RULE_EXTENSION = Path("extensions/ai-dotfiles-rules.js")
+
+
+def test_rule_lifecycle(scope: tuple[Path, Path, Path, list[str]]) -> None:
+    root, _, source, flags = scope
+    rule = source.parent.parent / "rules/policy.md"
+    rule.parent.mkdir()
+    content = (
+        '---\npaths:\n  - "**/.env*"\n---\nKeep `tokens` and secrets safe. ${example}'
+    )
+    rule.write_text(content)
+    invoke("add", *flags, "rule:policy")
+    registry = root / RULE_DATA
+    extension = root / RULE_EXTENSION
+    data = json.loads(registry.read_bytes())
+    assert data["scope"] == ("user" if flags else "project")
+    assert data["prompt"].count(content) == 1
+    assert "secrets safe" not in extension.read_text()
+    if not flags:
+        patterns = (root.parent / ".gitignore").read_text().splitlines()
+        assert {f"/.pi/{RULE_DATA}", f"/.pi/{RULE_EXTENSION}"} <= set(patterns)
+    stamps = [path.stat() for path in (registry, extension)]
+    invoke("install", *flags)
+    assert stamps == [path.stat() for path in (registry, extension)]
+    rule.write_text("New instructions.")
+    extension.unlink()
+    assert str(RULE_DATA) in invoke("reconcile", *flags, "--check", expected=1)
+    invoke("reconcile", *flags)
+    assert "New instructions." in registry.read_text()
+    assert extension.exists()
+    registry.write_text("manual edit")
+    invoke("remove", *flags, "rule:policy", expected=1)
+    assert registry.read_text() == "manual edit"
+    assert extension.exists()
+
+
+@pytest.mark.parametrize("problem", ["symlink", "empty", "utf8", "foreign"])
+def test_rule_refusal_is_atomic(
+    scope: tuple[Path, Path, Path, list[str]], problem: str
+) -> None:
+    root, manifest, source, flags = scope
+    rule = source.parent.parent / "rules/policy.md"
+    rule.parent.mkdir()
+    original = manifest.read_bytes()
+    if problem == "symlink":
+        rule.symlink_to(source)
+    elif problem == "foreign":
+        rule.write_text("Rules")
+        (root / RULE_EXTENSION.parent).mkdir(parents=True)
+        (root / RULE_EXTENSION).write_text("// private")
+    else:
+        rule.write_bytes(b"\xff" if problem == "utf8" else b" ")
+    invoke("add", *flags, "rule:policy", expected=1)
+    assert manifest.read_bytes() == original
+    assert not (root / RULE_DATA).exists()
+    assert not (root / OWNERSHIP).exists()
+    if problem == "foreign":
+        assert (root / RULE_EXTENSION).read_text() == "// private"
