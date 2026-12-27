@@ -1,7 +1,7 @@
 ---
 id: ai-y6sc8
 kind: epic
-status: backlog
+status: done
 created_at: '2026-12-26T20:09:25+00:00'
 success_metrics:
 - Pi 1.6.1 invokes both catalog roles by name and returns their results.
@@ -12,6 +12,21 @@ out_of_scope:
 status_history:
 - at: '2026-12-26T20:09:25+00:00'
   status: backlog
+- at: '2026-12-27T14:18:01+00:00'
+  status: to_do
+  session:
+    harness: codex
+    id: 01a2ae94-9995-7c31-ad7a-9f14a04fddcf
+- at: '2026-12-27T14:18:03+00:00'
+  status: wip
+  session:
+    harness: codex
+    id: 01a2ae94-9995-7c31-ad7a-9f14a04fddcf
+- at: '2026-12-27T14:18:05+00:00'
+  status: done
+  session:
+    harness: codex
+    id: 01a2ae94-9995-7c31-ad7a-9f14a04fddcf
 ---
 
 # Support callable catalog agents in Pi
