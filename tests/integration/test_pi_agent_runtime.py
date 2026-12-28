@@ -701,3 +701,61 @@ for (const path of ["//server/file","/catalog/.env","/c/work\\file"]) {
         check=True,
         timeout=10,
     )
+
+
+@pytest.mark.parametrize("mode", ["override", "shell", "blocks", "followup"])
+def test_rule_projection(
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+    mode: str,
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    extension = profile / "extensions/00-prefix.js"
+    setup = {
+        "override": """
+            pi.on("before_agent_start", event => ({
+                systemPrompt: event.systemPrompt + " PRESET",
+            }));
+        """,
+        "shell": """
+            pi.on("context_with_system", ({ messages }) => ({
+                messages: [{
+                    role: "bashExecution", command: "pwd", output: "SHELL_FIRST",
+                    exitCode: 0, cancelled: false, timestamp: Date.now(),
+                }, ...messages],
+            }));
+        """,
+        "blocks": """
+            pi.on("context_with_system", ({ messages }) => ({
+                messages: [{
+                    ...messages[0], content: [{type: "text", text: "BLOCK_PREFIX"}],
+                }, ...messages.slice(1)],
+            }));
+        """,
+        "followup": """
+            pi.on("agent_start", () => {
+                pi.sendUserMessage("QUEUED", {deliverAs: "followUp"});
+            });
+        """,
+    }
+    extension.write_text("export default function(pi){" + setup[mode] + "}")
+    secret = project / ".env"
+    write = ["write", {"path": str(secret), "content": "done"}]
+    params["script"] = json.dumps([[write], [write]])
+    output = run_pi(project, profile, url, defaults=True)
+    assert len(requests) == (4 if mode == "followup" else 3), output[-1000:]
+    prompts = [r["messages"][0]["content"] for r in requests]
+    assert [p.count("SECRET_RULE") for p in prompts] == [0, 1, 1] + (
+        [0] if mode == "followup" else []
+    )
+    assert all(p.count("BASE_RULE") == 1 for p in prompts)
+    assert secret.read_text() == "done"
+    if mode == "override":
+        assert all(p.count("PRESET") == 1 for p in prompts)
+    if mode == "shell":
+        assert "SHELL_FIRST" in json.dumps(requests[0])
+    if mode == "blocks":
+        assert all("BLOCK_PREFIX" in p for p in prompts)
+    if mode == "followup":
+        assert "QUEUED" in json.dumps(requests[-1])
