@@ -673,3 +673,31 @@ def test_rule_reads(
             0,
             1,
         ]
+
+
+def test_rule_windows_paths(rules_profile: tuple[Path, Path]) -> None:
+    _, profile = rules_profile
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("requires Node")
+    subprocess.run(
+        [
+            node,
+            "--input-type=module",
+            "-e",
+            r"""
+import assert from "node:assert/strict";
+import {windowsPath} from "./extensions/ai-dotfiles-rules.js";
+for (const prefix of ["/c","/C","/mnt/c","/cygdrive/c"]) {
+  assert.equal(windowsPath(prefix + "/work/.env"), "C:\\work\\.env");
+  assert.equal(windowsPath(prefix), "C:\\");
+}
+for (const path of ["//server/file","/catalog/.env","/c/work\\file"]) {
+  assert.equal(windowsPath(path), path);
+}
+""",
+        ],
+        cwd=profile,
+        check=True,
+        timeout=10,
+    )
