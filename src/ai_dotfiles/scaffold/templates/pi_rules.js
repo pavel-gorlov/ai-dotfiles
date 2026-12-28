@@ -82,7 +82,9 @@ function matches(path, selector) {
   return path === literal || path.startsWith(literal + "/");
 }
 
-export function activateRules(pi, records, effectiveTools = () => pi.getActiveTools()) {
+export function activateRules(
+  pi, records, effectiveTools = () => pi.getActiveTools(), trustedRoot,
+) {
   const selected = new Map();
   let delivered = new Set();
   let report;
@@ -98,7 +100,8 @@ export function activateRules(pi, records, effectiveTools = () => pi.getActiveTo
   pi.on("before_agent_start", reset);
 
   function available(ctx) {
-    return records.filter(rule => rule.scope === "user" || ctx.isProjectTrusted());
+    return records.filter(rule => rule.scope === "user" ||
+      (trustedRoot ? realpathSync(ctx.cwd) === trustedRoot : ctx.isProjectTrusted()));
   }
 
   function discoverable(ctx) {

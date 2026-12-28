@@ -303,7 +303,7 @@ def test_bounded_dispatch(
 
 
 HARNESS = """
-import {readFileSync,writeFileSync,existsSync} from "node:fs";
+import {unlinkSync,readFileSync,writeFileSync,existsSync} from "node:fs";
 import assert from "node:assert/strict";
 import {join} from "node:path";
 import {createHash} from "node:crypto";
@@ -346,26 +346,45 @@ const pi = {
   registerTool(value){tool=value;},
   on(){}
 };
-const replacing = process.env.CASE === "replace-extension";
+const ruleChange = process.env.CASE.startsWith("rules-");
+const replacing = process.env.CASE === "replace-extension" || ruleChange;
+const projectScope = replacing && !process.env.CASE.endsWith("-user");
 const ctx = {isProjectTrusted:()=>replacing,
   cwd:process.cwd(), model:{provider:"local",id:"fixture"}};
 const cancelling = ["cancel","windows","windows-error"].includes(process.env.CASE);
 if (config) {
   if (replacing) {
     activate(pi);
-    const root = join(ctx.cwd,".pi");
+    const root = projectScope ? join(ctx.cwd,".pi") : process.env.PI_CODING_AGENT_DIR;
     const path = join(root,".ai-dotfiles-ownership.json");
     const ownership = JSON.parse(readFileSync(path));
-    const replacement = "export default function inert() {}";
-    writeFileSync(join(root,"extensions","ai-dotfiles-agents.js"),replacement);
-    ownership.agents.extension.sha256 = createHash("sha256")
-      .update(replacement).digest("hex");
+    if (ruleChange) {
+      const file = join(root,"ai-dotfiles","rules.json");
+      if (process.env.CASE.startsWith("rules-remove")) {
+        delete ownership.rules;
+        unlinkSync(file);
+        unlinkSync(join(root,"extensions","ai-dotfiles-rules.js"));
+      } else {
+        const engine = process.env.CASE.startsWith("rules-engine");
+        const target = engine ? join(root,"extensions","ai-dotfiles-rules.js") : file;
+        const changed = readFileSync(target,"utf8") + " ";
+        writeFileSync(target,changed);
+        ownership.rules[engine ? "extension" : "registry"].sha256 =
+          createHash("sha256").update(changed).digest("hex");
+      }
+    } else {
+      const replacement = "export default function inert() {}";
+      writeFileSync(join(root,"extensions","ai-dotfiles-agents.js"),replacement);
+      ownership.agents.extension.sha256 = createHash("sha256")
+        .update(replacement).digest("hex");
+    }
     writeFileSync(path,JSON.stringify(ownership));
     childProcess.spawn = () => assert.fail("unexpected worker spawn");
     syncBuiltinESMExports();
     await assert.rejects(
-      tool.execute("w",{name:"check",scope:"project",task:"work"},null,null,ctx),
-      /extension changed during delegation/
+      tool.execute("w",{name:"check",scope:projectScope ? "project" : "user",
+        task:"work"},null,null,ctx),
+      ruleChange ? /rules .*during delegation/ : /extension changed during delegation/
     );
     console.error("replacement refused before spawn");
     process.exitCode = 7;
@@ -400,7 +419,7 @@ if (config) {
   const controller = new AbortController();
   const name = replacing || (cancelling && process.env.CASE !== "windows-error")
     ? "team-lead" : "check";
-  const scope = replacing ? "project" : "user";
+  const scope = projectScope ? "project" : "user";
   const result = tool.execute("t",{name,scope,task:"check"},
     controller.signal,null,ctx);
   if(cancelling) {
@@ -430,6 +449,11 @@ if (config) {
     ("case", "expected"),
     [
         ("replace-extension", "replacement refused before spawn"),
+        *[
+            (f"rules-{action}-{scope}", "replacement refused before spawn")
+            for scope in ("project", "user")
+            for action in ("replace", "remove", "engine")
+        ],
         ("fallback", "fallback refused"),
         ("cancel", "aborted"),
         ("windows", "aborted"),
@@ -444,6 +468,11 @@ def test_child_cleanup(
     node = shutil.which("node")
     if not node:
         pytest.skip("requires Node")
+    if case.startswith("rules-"):
+        rules = profile.parent / ".ai-dotfiles/catalog/rules"
+        rules.mkdir()
+        (rules / "policy.md").write_text("Worker policy")
+        invoke("add", *(["-g"] if case.endswith("-user") else []), "rule:policy")
     harness = profile.parent / "driver.mjs"
     harness.write_text(HARNESS)
     result = subprocess.run(

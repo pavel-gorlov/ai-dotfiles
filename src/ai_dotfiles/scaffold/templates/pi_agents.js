@@ -4,12 +4,14 @@ import { createHash } from "node:crypto";
 import {
   lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const toolName = "ai_dotfiles_agent";
+const ruleName = "ai_dotfiles_rule";
 const builtins = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const validName = /^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/;
 
@@ -60,22 +62,10 @@ function readRole(root, scope, name) {
   const role = data.roles[name];
   if (role.name !== name || typeof role.prompt !== "string" || !role.prompt.trim() ||
       !Array.isArray(role.skills) || (role.tools !== null &&
-        (!Array.isArray(role.tools) || role.tools.some(t => ![...builtins, toolName].includes(t))))) {
+        (!Array.isArray(role.tools) || role.tools.some(t => ![...builtins, toolName, ruleName].includes(t))))) {
     throw new Error(`Unsupported Pi agent: ${scope}/${name}`);
   }
   const sections = [role.prompt];
-  // Isolated children disable extension discovery. Pass only managed rule data
-  // from the selected role's scope, never an ambient parent system prompt.
-  const rulesHash = ownership.rules?.registry?.sha256;
-  if (ownership.rules) {
-    const rules = regular(join(root, "ai-dotfiles", "rules.json"));
-    const data = JSON.parse(rules);
-    if (digest(rules) !== rulesHash ||
-        data.version !== 1 || data.scope !== scope || typeof data.prompt !== "string") {
-      throw new Error(`Invalid Pi rules in ${scope} scope`);
-    }
-    sections.push(data.prompt);
-  }
   for (const skill of role.skills) {
     const path = join(skill.root, "SKILL.md");
     const content = regular(path);
@@ -85,7 +75,31 @@ function readRole(root, scope, name) {
     }
     sections.push(`Skill ${skill.name}. Resolve relative paths against ${skill.root}:\n${skill.text}`);
   }
-  return { role, extension, registryHash, extensionHash, rulesHash, prompt: sections.join("\n\n") };
+  return { role, extension, registryHash, extensionHash, ownership, prompt: sections.join("\n\n") };
+}
+
+function readRules(root, scope, ownership, parent) {
+  const registryPath = join(root, "ai-dotfiles", "rules.json");
+  const enginePath = join(root, "extensions", "ai-dotfiles-rules.js");
+  if (!Object.hasOwn(ownership, "rules")) {
+    if (parent?.rulesHash || lstatSync(registryPath, { throwIfNoEntry: false }) ||
+        lstatSync(enginePath, { throwIfNoEntry: false })) {
+      throw new Error("Missing Pi rules ownership or rules removed during delegation");
+    }
+    return {};
+  }
+  const registry = regular(registryPath);
+  const engine = regular(enginePath);
+  const rulesHash = digest(registry);
+  const engineHash = digest(engine);
+  if (ownership.rules?.registry?.sha256 !== rulesHash ||
+      ownership.rules?.extension?.sha256 !== engineHash) {
+    throw new Error(`Invalid Pi rules ownership in ${scope} scope`);
+  }
+  if (parent && (parent.rulesHash !== rulesHash || parent.engineHash !== engineHash)) {
+    throw new Error("Pi rules changed during delegation");
+  }
+  return { engine, registry, rulesHash, engineHash };
 }
 
 function childArgs(model, tools, extension) {
@@ -105,7 +119,13 @@ function guardChild(pi, config) {
       console.error("Pi agent model or tool fallback refused");
       process.exit(1);
     }
-    return { systemPrompt: config.prompt };
+  });
+  // Pi applies a before_agent_start prompt override after context assembly.
+  // Set the isolated prefix here so the selector can extend it per request.
+  pi.on("context_with_system", ({ messages }) => {
+    const [head, ...history] = messages;
+    if (head?.role !== "system") process.exit(1);
+    return { messages: [{ ...head, sections: undefined, content: config.prompt }, ...history] };
   });
 }
 
@@ -214,11 +234,11 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent,
   if (scope === "project" && realpathSync(root) !== root) {
     throw new Error("Unexpected Pi project directory");
   }
-  const { role, extension, registryHash, extensionHash, rulesHash, prompt } = readRole(root, scope, name);
-  if (parent && scope === "project" && (parent.registryHash !== registryHash ||
-      parent.extensionHash !== extensionHash || parent.rulesHash !== rulesHash)) {
-    throw new Error("Project registry or extension changed during delegation");
+  const { role, extension, registryHash, extensionHash, ownership, prompt } = readRole(root, scope, name);
+  if (parent && (parent.registryHash !== registryHash || parent.extensionHash !== extensionHash)) {
+    throw new Error("Pi registry or extension changed during delegation");
   }
+  const { engine, registry, rulesHash, engineHash } = readRules(root, scope, ownership, parent);
   if (!ctx.model) throw new Error("No active Pi model");
   const { provider, id } = ctx.model;
   if (parent && (parent.provider !== provider || parent.id !== id)) {
@@ -227,7 +247,7 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent,
   const coordinator = depth === 1 && name === "team-lead";
   const tools = active.filter(tool =>
     !(denyBash && tool === "bash") &&
-    (builtins.includes(tool) || (coordinator && tool === toolName)) &&
+    (builtins.includes(tool) || (engine && tool === ruleName) || (coordinator && tool === toolName)) &&
     (!parent || parent.tools.includes(tool)) &&
     (role.tools === null || role.tools.includes(tool)));
   const base = parent ? dirname(process.env.AI_DOTFILES_PI_CHILD) : tmpdir();
@@ -236,9 +256,20 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent,
     const guard = join(dir, "guard.js");
     const config = join(dir, "config.json");
     writeFileSync(guard, extension);
+    let records;
+    if (engine) {
+      const path = join(dir, "rules.mjs");
+      writeFileSync(path, engine);
+      // Only guard.js is a Pi entry point. The private engine exports pure
+      // validation and registration without loading ambient rule registries.
+      const { validateRegistry } = createRequire(guard)(path);
+      records = validateRegistry(JSON.parse(registry), scope);
+    }
     writeFileSync(config, JSON.stringify({
       provider, id, tools, prompt, name, scope, depth, cwd: ctx.cwd,
-      ...(coordinator && scope === "project" ? { trustedRoot: cwd, registryHash, extensionHash, rulesHash } : {}),
+      records, rulesHash, engineHash,
+      ...(scope === "project" ? { trustedRoot: cwd } : {}),
+      ...(coordinator ? { registryHash, extensionHash } : {}),
     }));
     const args = childArgs(ctx.model, tools, guard);
     const text = await runChild(args, ctx.cwd, task, signal, config);
@@ -253,6 +284,21 @@ export default function activate(pi) {
   const parent = config ? JSON.parse(regular(config)) : null;
   if (config) {
     guardChild(pi, parent);
+    // Pi can continue after a factory error. Refuse requests if the private
+    // engine fails to load or register its handlers.
+    if (parent.engineHash) {
+      let ready = false;
+      pi.on("before_agent_start", () => {
+        if (!ready) process.exit(1);
+      });
+      const path = join(dirname(config), "rules.mjs");
+      const engine = regular(path);
+      if (digest(engine) !== parent.engineHash) throw new Error("Changed private rule engine");
+      const { activateRules } = createRequire(config)(path);
+      activateRules(pi, parent.records, () =>
+        pi.getActiveTools().filter(tool => parent.tools.includes(tool)), parent.trustedRoot);
+      ready = true;
+    }
     if (parent.depth !== 1 || parent.name !== "team-lead" ||
         !parent.tools.includes(toolName)) return;
   }

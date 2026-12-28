@@ -160,6 +160,77 @@ def test_named_roles(
     assert "child-result" in json.dumps(requests[3]["messages"][-1])
 
 
+@pytest.mark.parametrize("scope", ["user", "project"])
+@pytest.mark.parametrize("grant", ["explicit", "parent-denied", "lead-denied", "empty"])
+def test_worker_selection(
+    installed: tuple[Path, Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],  # noqa: F811
+    scope: str,
+    grant: str,
+) -> None:
+    project, profile, catalog = installed
+    root = catalog if scope == "user" else catalog / "suite"
+    for filename, body in [
+        ("manual", "---\ndescription: LOOKUP\n---\nPRIVATE_MANUAL"),
+        ("secret", "---\npaths: ['**/.env*']\n---\nPRIVATE_PATH"),
+    ]:
+        (root / f"rules/{filename}.md").write_text(body)
+    lead = root / "agents/team-lead.md"
+    worker = root / "agents/git-workflow-assistant.md"
+    if grant != "lead-denied":
+        lead.write_text(lead.read_text().replace("[read,", "[read, ai_dotfiles_rule,"))
+    tools = "[]" if grant == "empty" else "[read, ai_dotfiles_rule]"
+    worker.write_text(worker.read_text().replace("[read, bash]", tools))
+    if scope == "user":
+        invoke("add", "-g", "rule:manual", "rule:secret")
+    else:
+        invoke("reconcile")
+    (project / ".env").write_text("fixture")
+    url, requests, params = provider
+    rule_id = (
+        "user:rules/manual.md" if scope == "user" else "project:suite/rules/manual.md"
+    )
+    lookup = ["ai_dotfiles_rule", {"id": rule_id}]
+    delegate = [
+        "ai_dotfiles_agent",
+        {"name": "team-lead", "task": "lead", "scope": scope},
+    ]
+    work = [
+        "ai_dotfiles_agent",
+        {"name": "git-workflow-assistant", "task": "work", "scope": scope},
+    ]
+    script = [[delegate], [work]]
+    if grant == "explicit":
+        script.append([lookup, ["read", {"path": ".env"}]])
+    params["script"] = json.dumps(script)
+    flags = ["--tools", "read,ai_dotfiles_agent,ai_dotfiles_rule"]
+    if grant == "parent-denied":
+        flags = ["--tools", "read,ai_dotfiles_agent"]
+    output = run_pi(project, profile, url, *flags, defaults=True)
+    assert len(requests) == (6 if grant == "explicit" else 5), output[-1200:]
+    for i, request in enumerate(requests):
+        names = [tool["function"]["name"] for tool in request.get("tools", [])]
+        prompt = request["messages"][0]["content"]
+        assert ("LOOKUP" in prompt) == ("ai_dotfiles_rule" in names)
+        assert (
+            prompt.count("PRIVATE_MANUAL")
+            == prompt.count("PRIVATE_PATH")
+            == int(i == 3 and grant == "explicit")
+        )
+        if i == 2:
+            assert f"GIT_{scope}" in prompt and "LEAD_" not in prompt
+            assert (
+                set(names)
+                == {
+                    "explicit": {"read", "ai_dotfiles_rule"},
+                    "parent-denied": {"read"},
+                    "lead-denied": {"read"},
+                    "empty": set(),
+                }[grant]
+            )
+    assert not list(profile.parent.glob("ai-dotfiles-agent-*"))
+
+
 def test_untrusted_project_rules_stay_out_of_context(
     installed: tuple[Path, Path, Path],
     provider: tuple[str, list[dict[str, Any]], dict[str, str]],  # noqa: F811
