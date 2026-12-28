@@ -115,7 +115,24 @@ export function activateRules(
     reset();
     report = undefined;
   });
-  pi.on("before_agent_start", reset);
+  let options;
+  let forced;
+  pi.on("before_agent_start", event => {
+    reset();
+    options = event.systemPromptOptions;
+    forced = undefined;
+  });
+  // Pi 1.6.1 copies these options before each request and projects a forced
+  // prompt after context_with_system. Move that projection into our handler.
+  pi.on("agent_start", () => {
+    forced = options?.forceSystemPrompt;
+    if (forced !== undefined) options.forceSystemPrompt = undefined;
+    options = undefined;
+  });
+  pi.on("agent_end", () => { forced = undefined; });
+  pi.on("message_start", ({ message }) => {
+    if (message.role === "user") reset();
+  });
 
   function available(ctx) {
     return records.filter(rule => rule.scope === "user" ||
@@ -169,8 +186,13 @@ export function activateRules(
   });
 
   pi.on("context_with_system", ({ messages }, ctx) => {
-    const [head, ...history] = messages;
-    if (head?.role !== "system") return;
+    delivered.clear();
+    const head = messages.find(message => message.role === "system");
+    if (!head) {
+      report = { active: [], bytes: 0 };
+      return;
+    }
+    const history = messages.filter(message => message !== head);
     const index = discoverable(ctx);
     const active = [];
     let suffix = "";
@@ -188,9 +210,13 @@ export function activateRules(
       suffix += "\n\nAvailable via ai_dotfiles_rule:\n" +
         index.map(rule => idOf(rule) + " — " + rule.description).join("\n");
     }
+    const prefix = forced ?? head.content;
+    const content = Array.isArray(prefix)
+      ? suffix ? [...prefix, { type: "text", text: suffix }] : prefix
+      : prefix + suffix;
     delivered = new Set(active.map(rule => rule.id));
     report = { active, bytes: Buffer.byteLength(suffix) };
-    return { messages: [{ ...head, content: head.content + suffix }, ...history] };
+    return { messages: [{ ...head, content }, ...history] };
   });
   pi.registerCommand("rules", {
     description: "Show active catalog rules in the latest model request",
