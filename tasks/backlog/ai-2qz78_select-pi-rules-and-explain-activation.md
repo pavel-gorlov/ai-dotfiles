@@ -146,6 +146,11 @@ Require the pinned Pi suite without skips, pytest, Ruff, Black and mypy.
 
 ## Decisions
 
+[ai-2qz78-6](../decisions/ai-2qz78-6_owner-decision.md) — answered by owner during PR review.
+ADR 2 checks each required section at the managed before_provider_request
+handler. Load it last among extensions that rewrite the system instructions.
+Later third-party rewrites are beyond the visibility of that handler.
+
 [ai-2qz78-5](../decisions/ai-2qz78-5_owner-decision.md) — approved by owner
 after two critic rounds and pre-mortem. Reviewed SHA-256
 `b5aaf97cd6aa96b7cebe2e909c146febfc771d72cdd967d6b48c4f07a29f9a64`.
