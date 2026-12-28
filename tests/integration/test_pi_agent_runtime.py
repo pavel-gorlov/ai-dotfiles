@@ -944,3 +944,56 @@ def test_rule_late_replacement(
     assert len(requests) == 3, output[-1000:]
     assert all("SECRET_RULE" not in r["messages"][0]["content"] for r in requests)
     assert not target.exists()
+
+
+def test_rule_provider_payloads(rules_profile: tuple[Path, Path]) -> None:
+    _, profile = rules_profile
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("requires Node")
+    subprocess.run(
+        [
+            node,
+            "--input-type=module",
+            "-e",
+            """
+import assert from "node:assert/strict";
+import { activateRules } from "./extensions/ai-dotfiles-rules.js";
+const hooks = {};
+activateRules({
+    on(name, fn) { hooks[name] = fn; },
+    registerTool() {}, registerCommand() {},
+    getActiveTools: () => [],
+    getAllTools: () => [{
+        name: "write", sourceInfo: {source: "builtin", path: "builtin:write"},
+    }],
+}, [{ scope: "user", source: "policy.md", paths: [".env"], body: "POLICY" }]);
+const write = () => hooks.tool_call(
+    {toolName: "write", input: {path: ".env"}}, {cwd: process.cwd()},
+);
+assert.ok(write().block);
+const [{content}] = hooks.context_with_system({
+    messages: [{role: "system", content: "prefix"}],
+}, {}).messages;
+for (const payload of [
+    {input: [{role: "user", content}]},
+    {input: [{role: "assistant", content}]},
+]) {
+    hooks.before_provider_request({payload});
+    assert.ok(write().block);
+}
+for (const payload of [
+    {input: [{role: "system", content}]},
+    {input: [{role: "developer", content}]},
+    {config: {systemInstruction: content}},
+    {messages: [{role: "system", content}]},
+]) {
+    hooks.before_provider_request({payload});
+    assert.equal(write(), undefined);
+}
+""",
+        ],
+        cwd=profile,
+        check=True,
+        timeout=10,
+    )
