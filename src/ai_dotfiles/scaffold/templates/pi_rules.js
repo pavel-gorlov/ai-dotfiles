@@ -136,13 +136,13 @@ export function activateRules(
 ) {
   const selected = new Map();
   const delivered = new Set();
-  let pendingSuffix;
+  const sections = new Map();
   let report;
 
   function reset() {
     selected.clear();
     delivered.clear();
-    pendingSuffix = undefined;
+    sections.clear();
   }
   pi.on("session_start", () => {
     reset();
@@ -227,7 +227,7 @@ export function activateRules(
 
   pi.on("context_with_system", ({ messages }, ctx) => {
     delivered.clear();
-    pendingSuffix = undefined;
+    sections.clear();
     let head = messages.find(message => message.role === "system");
     if (!head) {
       report = { active: [], bytes: 0 };
@@ -258,6 +258,7 @@ export function activateRules(
         : rule.description ? index.includes(rule) && selected.get(id) : "ambient";
       if (!reason) continue;
       const section = `\n\nRule ${id}\n${rule.body}`;
+      sections.set(id, section);
       suffix += section;
       active.push({ id, reason, bytes: Buffer.byteLength(section) });
     }
@@ -269,7 +270,6 @@ export function activateRules(
     const content = Array.isArray(prefix)
       ? suffix ? [...prefix, { type: "text", text: suffix }] : prefix
       : prefix + suffix;
-    pendingSuffix = suffix;
     report = { active, bytes: Buffer.byteLength(suffix) };
     return { messages: [{ ...head, content }, ...history] };
   });
@@ -277,16 +277,24 @@ export function activateRules(
   // request. Unknown wire formats cannot establish first-write delivery.
   pi.on("before_provider_request", ({ payload }) => {
     delivered.clear();
-    if (!pendingSuffix) return;
-    const matches = text => typeof text === "string" && text.includes(pendingSuffix);
-    const contains = content => matches(content) ||
-      (Array.isArray(content) && content.some(block => matches(block?.text)));
-    const instructions = messages => Array.isArray(messages) && messages.some(message =>
-      ["system", "developer"].includes(message?.role) && contains(message.content));
-    if (contains(payload?.system) || contains(payload?.instructions) ||
-        contains(payload?.config?.systemInstruction) ||
-        instructions(payload?.messages) || instructions(payload?.input)) {
-      for (const rule of report.active) delivered.add(rule.id);
+    function inspect(content) {
+      const blocks = Array.isArray(content) ? content : [content];
+      for (const block of blocks) {
+        const text = typeof block === "string" ? block : block?.text;
+        if (typeof text !== "string") continue;
+        for (const [id, section] of sections) {
+          if (text.includes(section)) delivered.add(id);
+        }
+      }
+    }
+    inspect(payload?.system);
+    inspect(payload?.instructions);
+    inspect(payload?.config?.systemInstruction);
+    for (const messages of [payload?.messages, payload?.input]) {
+      if (!Array.isArray(messages)) continue;
+      for (const message of messages) {
+        if (["system", "developer"].includes(message?.role)) inspect(message.content);
+      }
     }
   });
   pi.registerCommand("rules", {
