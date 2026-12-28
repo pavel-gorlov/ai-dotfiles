@@ -194,11 +194,16 @@ export function activateRules(
     }
     return pending;
   }
+  function builtin(name) {
+    const source = pi.getAllTools().find(tool => tool.name === name)?.sourceInfo;
+    return source?.source === "builtin" && source.path === "builtin:" + name;
+  }
+
   pi.on("tool_result", (event, ctx) => {
-    if (event.toolName === "read" && !event.isError) selectPath(event.input, ctx);
+    if (event.toolName === "read" && !event.isError && builtin("read")) selectPath(event.input, ctx);
   });
   pi.on("tool_call", (event, ctx) => {
-    if (!["edit", "write"].includes(event.toolName)) return;
+    if (!["edit", "write"].includes(event.toolName) || !builtin(event.toolName)) return;
     const pending = selectPath(event.input, ctx);
     if (pending.length) {
       return { block: true, reason: "Retry after receiving rules " + pending.join(", ") };
