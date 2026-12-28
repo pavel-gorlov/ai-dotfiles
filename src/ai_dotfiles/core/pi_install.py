@@ -711,9 +711,21 @@ def _collect_hooks(
 def _extension_template(name: str) -> bytes:
     template = resources.files("ai_dotfiles.scaffold.templates").joinpath(name)
     try:
-        return template.read_bytes()
+        content = template.read_bytes()
     except OSError as exc:
         raise SourceError(f"Cannot read packaged Pi extension {name}: {exc}") from exc
+    if name == "pi_agents.js":
+        # Bind the dispatcher to the packaged selector, independent of either
+        # scope's mutable ownership file. Only copy its pure registry checks.
+        engine = _extension_template("pi_rules.js")
+        _, start, rest = engine.partition(b"// BEGIN registry validation")
+        validator, end, _ = rest.partition(b"// END registry validation")
+        if not start or not end or b"validateRegistry(" not in validator:
+            raise SourceError("Missing packaged Pi registry validator")
+        digest = hashlib.sha256(engine).hexdigest().encode()
+        content = content.replace(b"__RULE_ENGINE_SHA256__", digest)
+        content = content.replace(b"// INSERT registry validation", validator.strip())
+    return content
 
 
 def _markdown_sources(

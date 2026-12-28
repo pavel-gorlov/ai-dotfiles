@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 const lookup = "ai_dotfiles_rule";
 const idOf = rule => rule.scope + ":" + rule.source;
 
+// BEGIN registry validation
 function validSelector(path) {
   return typeof path === "string" && path.trim() === path &&
     !/[\\:\x00-\x1f\x7f!#{}\[\]()]/.test(path) &&
@@ -36,6 +37,7 @@ export function validateRegistry(registry, scope) {
   }
   return registry.rules;
 }
+// END registry validation
 
 // Check every existing component, including dangling links. A write can create
 // a missing suffix, but an inaccessible ancestor cannot establish containment.
