@@ -281,9 +281,11 @@ export function activateRules(
     const matches = text => typeof text === "string" && text.includes(pendingSuffix);
     const contains = content => matches(content) ||
       (Array.isArray(content) && content.some(block => matches(block?.text)));
+    const instructions = messages => Array.isArray(messages) && messages.some(message =>
+      ["system", "developer"].includes(message?.role) && contains(message.content));
     if (contains(payload?.system) || contains(payload?.instructions) ||
-        payload?.messages?.some?.(message =>
-          ["system", "developer"].includes(message.role) && contains(message.content))) {
+        contains(payload?.config?.systemInstruction) ||
+        instructions(payload?.messages) || instructions(payload?.input)) {
       for (const rule of report.active) delivered.add(rule.id);
     }
   });
