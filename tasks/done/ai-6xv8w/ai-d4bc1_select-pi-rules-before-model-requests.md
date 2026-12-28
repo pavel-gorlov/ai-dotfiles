@@ -1,7 +1,7 @@
 ---
 id: ai-d4bc1
 kind: subtask
-status: backlog
+status: done
 created_at: '2026-12-28T06:48:20+00:00'
 parent: ai-6xv8w
 context_files:
@@ -15,6 +15,21 @@ phase: 2
 status_history:
 - at: '2026-12-28T06:48:20+00:00'
   status: backlog
+- at: '2026-12-28T07:06:50+00:00'
+  status: to_do
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
+- at: '2026-12-28T07:06:51+00:00'
+  status: wip
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
+- at: '2026-12-28T07:14:12+00:00'
+  status: done
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
 ---
 
 # Select Pi rules before model requests
@@ -55,5 +70,11 @@ Open points: use the native provider requests to pin the exact context event sha
 
 ## Definition of done
 
-- [ ] Capture only selected rules once per request with a pinned local provider. Test both scopes, description lookup, no tools, untrusted projects, reset and ambient instructions.
-- [ ] Test matching and unrelated secrets paths, symlink escapes, successful reads, two writes before delivery and an allowed subsequent retry.
+- [x] Capture only selected rules once per request with a pinned local provider. Test both scopes, description lookup, no tools, untrusted projects, reset and ambient instructions.
+- [x] Test matching and unrelated secrets paths, symlink escapes, successful reads, two writes before delivery and an allowed subsequent retry.
+
+## Execution notes
+
+**to_do → wip.** Isolated writer, epic/ai-2qz78, no overlaps.
+
+**wip → done.** Pi 1.6.1 local provider verified per-request context, trust, data validation and read/write retry isolation in 10 targeted tests. Ruff, Black, git diff --check passed. Child integration follows in ai-2cxdz using validateRegistry and activateRules.

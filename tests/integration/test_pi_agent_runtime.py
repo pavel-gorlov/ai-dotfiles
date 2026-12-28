@@ -64,6 +64,9 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
         def do_POST(self) -> None:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(request)
+            if "snapshot" in params:
+                snapshot = Path(params["snapshot"]).read_text()
+                params["bytes"] = (params.get("bytes", "") + "," + snapshot).lstrip(",")
             call = params if len(requests) == 1 else None
             if len(requests) == 2 and "worker" in params:
                 call = {"name": params["worker"], "task": "worker brief"}
@@ -77,21 +80,34 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
                 call = {"name": "team-lead", "task": "delegate"}
             elif len(requests) == 3 and "command" in params:
                 call = {"name": "check", "task": "worker"}
-            if call:
+            if "script" in params:
+                script = json.loads(params["script"])
+                batch = (
+                    script[len(requests) - 1] if len(requests) <= len(script) else []
+                )
+            elif call:
+                batch = [
+                    [
+                        "bash" if direct else "ai_dotfiles_agent",
+                        {k: v for k, v in call.items() if k != "worker"},
+                    ]
+                ]
+            else:
+                batch = []
+            if batch:
                 delta = {
                     "role": "assistant",
                     "tool_calls": [
                         {
-                            "index": 0,
-                            "id": "test",
+                            "index": index,
+                            "id": f"test{len(requests)}_{index}",
                             "type": "function",
                             "function": {
-                                "name": "bash" if direct else "ai_dotfiles_agent",
-                                "arguments": json.dumps(
-                                    {k: v for k, v in call.items() if k != "worker"}
-                                ),
+                                "name": name,
+                                "arguments": json.dumps(arguments),
                             },
                         }
+                        for index, (name, arguments) in enumerate(batch)
                     ],
                 }
             self.send_response(200)
@@ -99,7 +115,7 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
             self.end_headers()
             for chunk, finish in [
                 (delta, None),
-                ({}, "tool_calls" if call else "stop"),
+                ({}, "tool_calls" if batch else "stop"),
             ]:
                 event = {
                     "id": "test",
@@ -121,7 +137,13 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
 
 
 def run_pi(
-    project: Path, profile: Path, url: str, *flags: str, bash: bool = False
+    project: Path,
+    profile: Path,
+    url: str,
+    *flags: str,
+    bash: bool = False,
+    defaults: bool = False,
+    next_turn: bool = False,
 ) -> str:
     configured = os.environ.get("PI_BIN")
     if not configured:
@@ -154,11 +176,18 @@ def run_pi(
             "json",
             "--model",
             "local/fixture",
-            "--tools",
-            ("read,bash,ai_dotfiles_agent" if bash else "read,ai_dotfiles_agent"),
+            *(
+                []
+                if defaults
+                else [
+                    "--tools",
+                    "read,bash,ai_dotfiles_agent" if bash else "read,ai_dotfiles_agent",
+                ]
+            ),
             *flags,
             "-p",
             "PARENT_HISTORY",
+            *(["SECOND_TURN"] if next_turn else []),
         ],
         env=env,
         cwd=project,
@@ -466,3 +495,138 @@ def test_bash_grant(
         names = {tool["function"]["name"] for tool in request["tools"]}
         assert ("bash" in names) == (not managed)
         assert "read" in names
+
+
+@pytest.fixture
+def rules_profile(
+    tmp_project: Path,
+    tmp_storage: Path,
+    tmp_claude_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Path, Path]:
+    monkeypatch.chdir(tmp_project)
+    profile = tmp_claude_home / "rules"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(profile))
+    root = tmp_storage / "catalog/rules"
+    root.mkdir(parents=True)
+    rules = {
+        "base": "BASE_RULE",
+        "manual": "---\ndescription: DISCOVERY\n---\nON_DEMAND",
+        "secrets": (
+            "---\npaths: ['**/.env*','**/*.sops.yaml']\n"
+            "always_on: true\n---\nSECRET_RULE"
+        ),
+        "other": "---\npaths: [src/]\n---\nDIRECTORY_RULE",
+    }
+    for key, body in rules.items():
+        (root / f"{key}.md").write_text(body)
+    (tmp_storage / "global.json").write_text(
+        json.dumps({"targets": ["pi"], "packages": ["rule:" + key for key in rules]})
+    )
+    invoke("install", "-g")
+    return tmp_project, profile
+
+
+@pytest.mark.parametrize(
+    "flags,expected",
+    [
+        ([], ["read", "bash", "edit", "write", "ai_dotfiles_rule"]),
+        (["--tools", "read"], ["read"]),
+        (["--no-tools"], []),
+        (["--tools", "read,ai_dotfiles_rule"], ["read", "ai_dotfiles_rule"]),
+    ],
+)
+def test_rule_grants(
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+    flags: list[str],
+    expected: list[str],
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    params["script"] = json.dumps(
+        [[["ai_dotfiles_rule", {"id": "user:rules/manual.md"}]]]
+        if "ai_dotfiles_rule" in expected
+        else []
+    )
+    output = run_pi(project, profile, url, *flags, defaults=True)
+    assert requests, output[-1500:]
+    for i, request in enumerate(requests):
+        assert sorted(
+            t["function"]["name"] for t in request.get("tools", [])
+        ) == sorted(expected)
+        prompt = request["messages"][0]["content"]
+        assert prompt.count("BASE_RULE") == 1, prompt[-300:]
+        assert prompt.count("ON_DEMAND") == i
+        assert ("DISCOVERY" in prompt) == ("ai_dotfiles_rule" in expected)
+        assert "SECRET_RULE" not in prompt
+    assert len(requests) == 1 + int("ai_dotfiles_rule" in expected)
+
+
+def test_rule_writes(
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    secret = project / ".env.local"
+    secret.write_text("before")
+    edit = [
+        "edit",
+        {"path": ".env.local", "edits": [{"oldText": "before", "newText": "after"}]},
+    ]
+    write = ["write", {"path": str(secret), "content": "bad"}]
+    params["script"] = json.dumps([[write, write], [edit]])
+    params["snapshot"] = str(secret)
+    output = run_pi(project, profile, url, defaults=True)
+    assert len(requests) == 3, output[-1500:]
+    assert params["bytes"] == "before,before,after"
+    assert [r["messages"][0]["content"].count("SECRET_RULE") for r in requests] == [
+        0,
+        1,
+        1,
+    ]
+    assert all(
+        "Retry after receiving rules user:rules/secrets.md" in json.dumps(m)
+        for m in requests[1]["messages"][-2:]
+    )
+
+
+def test_rule_reads(
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    (project / "src").mkdir()
+    (project / "src/main").write_text("inside")
+    (project / "src2").mkdir()
+    (project / "src2/main").write_text("unrelated")
+    (profile / ".env").write_text("outside")
+    (project / "link").symlink_to(profile, target_is_directory=True)
+    (project / "config.sops.yaml").write_text("sample")
+    params["script"] = json.dumps(
+        [
+            [
+                ["read", {"path": path}]
+                for path in [
+                    "src2/main",
+                    ".env.missing",
+                    "link/.env",
+                    str(profile / ".env"),
+                ]
+            ],
+            [
+                ["read", {"path": "./src/main"}],
+                ["read", {"path": str(project / "config.sops.yaml")}],
+            ],
+        ]
+    )
+    output = run_pi(project, profile, url, defaults=True)
+    assert len(requests) == 3, output[-1500:]
+    for marker in ["SECRET_RULE", "DIRECTORY_RULE"]:
+        assert [r["messages"][0]["content"].count(marker) for r in requests] == [
+            0,
+            0,
+            1,
+        ]
