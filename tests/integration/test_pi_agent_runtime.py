@@ -65,7 +65,8 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(request)
             if "snapshot" in params:
-                snapshot = Path(params["snapshot"]).read_text()
+                file = Path(params["snapshot"])
+                snapshot = file.read_text() if file.exists() else "missing"
                 params["bytes"] = (params.get("bytes", "") + "," + snapshot).lstrip(",")
             call = params if len(requests) == 1 else None
             if len(requests) == 2 and "worker" in params:
@@ -593,24 +594,36 @@ def test_rule_grants(
     assert len(requests) == 1 + int("ai_dotfiles_rule" in expected)
 
 
+@pytest.mark.parametrize("alias", [False, True])
 def test_rule_writes(
+    alias: bool,
     rules_profile: tuple[Path, Path],
     provider: tuple[str, list[dict[str, Any]], dict[str, str]],
 ) -> None:
     project, profile = rules_profile
     url, requests, params = provider
     secret = project / ".env.local"
-    secret.write_text("before")
+    target = secret
+    if alias:
+        target = project / "alias"
+        target.symlink_to(secret.name)
+    else:
+        secret.write_text("before")
     edit = [
         "edit",
         {"path": ".env.local", "edits": [{"oldText": "before", "newText": "after"}]},
     ]
-    write = ["write", {"path": str(secret), "content": "bad"}]
+    write = ["write", {"path": str(target), "content": "bad"}]
+    if alias:
+        edit = ["write", {"path": str(target), "content": "after"}]
     params["script"] = json.dumps([[write, write], [edit]])
     params["snapshot"] = str(secret)
     output = run_pi(project, profile, url, defaults=True)
     assert len(requests) == 3, output[-1500:]
-    assert params["bytes"] == "before,before,after"
+    if alias:
+        assert params["bytes"] == "missing,missing,after"
+    else:
+        assert params["bytes"] == "before,before,after"
     assert [r["messages"][0]["content"].count("SECRET_RULE") for r in requests] == [
         0,
         1,

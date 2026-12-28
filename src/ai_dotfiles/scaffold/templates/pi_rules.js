@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +39,8 @@ export function validateRegistry(registry, scope) {
 
 // Check every existing component, including dangling links. A write can create
 // a missing suffix, but an inaccessible ancestor cannot establish containment.
-function projectPath(cwd, input) {
+function projectPath(cwd, input, depth = 0) {
+  if (depth > 40) return;
   if (typeof input !== "string" || !input) return;
   const root = realpathSync(cwd);
   // Match Pi's resolveToCwd before checking links.
@@ -54,19 +55,24 @@ function projectPath(cwd, input) {
   }
   const path = relative(root, resolve(root, target));
   if (!path || isAbsolute(path) || path.split(sep)[0] === "..") return;
-  let current = root;
   let canonical = root;
-  for (const part of path.split(sep)) {
-    current = join(current, part);
+  const parts = path.split(sep);
+  for (const [index, part] of parts.entries()) {
     canonical = join(canonical, part);
     try {
-      lstatSync(current);
+      if (lstatSync(canonical).isSymbolicLink()) {
+        const destination = resolve(
+          canonical, "..", readlinkSync(canonical), ...parts.slice(index + 1),
+        );
+        const linked = projectPath(root, destination, depth + 1);
+        return linked && [path.split(sep).join("/"), ...linked];
+      }
     } catch (error) {
       if (error.code === "ENOENT") continue;
       return;
     }
     try {
-      canonical = realpathSync(current);
+      canonical = realpathSync(canonical);
       const resolved = relative(root, canonical);
       if (isAbsolute(resolved) || resolved.split(sep)[0] === "..") return;
     } catch {
