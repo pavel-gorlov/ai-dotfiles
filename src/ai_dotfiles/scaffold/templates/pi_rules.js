@@ -174,7 +174,20 @@ export function activateRules(
     report = { active, bytes: Buffer.byteLength(suffix) };
     return { messages: [{ ...head, content: head.content + suffix }, ...history] };
   });
-  return () => report;
+  pi.registerCommand("rules", {
+    description: "Show active catalog rules in the latest model request",
+    async handler(_, ctx) {
+      if (!report) {
+        ctx.ui.notify("No model request yet.");
+        return;
+      }
+      const lines = report.active.map(({ id, reason, bytes }) =>
+        `${id} (${reason}) — ${bytes} bytes`);
+      if (!lines.length) lines.push("No active rules.");
+      lines.push(`Total including discovery: ${report.bytes} UTF-8 bytes`);
+      ctx.ui.notify(lines.join("\n"));
+    },
+  });
 }
 
 export default function (pi) {

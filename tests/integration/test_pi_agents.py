@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -346,3 +347,129 @@ def test_rule_registry_refusal(installed: tuple[Path, Path, Path], scope: str) -
         assert result.returncode and diagnostic in result.stderr, result.stderr
         ownership["rules"]["registry"]["sha256"] = hashlib.sha256(registry).hexdigest()
         owner.write_text(json.dumps(ownership))
+
+
+@pytest.mark.parametrize("mode", ["both", "untrusted", "disabled"])
+def test_rules_report(
+    installed: tuple[Path, Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],  # noqa: F811
+    mode: str,
+) -> None:
+    project, profile, catalog = installed
+    binary = os.environ.get("PI_BIN")
+    if not binary:
+        pytest.skip("Set PI_BIN to Pi 1.6.1")
+    url, requests, params = provider
+    params["script"] = json.dumps([[["read", {"path": ".env"}]]])
+    (project / ".env").write_text("fixture")
+    (catalog / "rules/policy.md").write_text("---\npaths: ['**/.env*']\n---\nСекрет")
+    invoke("reconcile", "-g")
+    (catalog / "suite/rules/policy.md").write_text(
+        "---\ndescription: Подсказка\n---\nPRIVATE"
+    )
+    (catalog / "suite/rules/extra.md").write_text("---\npaths: ['.env']\n---\nLocal")
+    invoke("reconcile")
+    if mode == "untrusted":
+        (profile / "trust.json").unlink()
+    model = {
+        "baseUrl": url,
+        "apiKey": "fixture",
+        "api": "openai-completions",
+        "models": [{"id": "fixture"}],
+    }
+    (profile / "models.json").write_text(json.dumps({"providers": {"local": model}}))
+    args = [
+        binary,
+        "--offline",
+        "--no-session",
+        "--no-mcp",
+        "--mode",
+        "rpc",
+        "--model",
+        "local/fixture",
+        "--no-approve" if mode == "untrusted" else "--approve",
+    ]
+    if mode == "disabled":
+        args.append("--no-extensions")
+    with subprocess.Popen(
+        args,
+        cwd=project,
+        text=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env={
+            "HOME": str(profile.parent),
+            "PATH": os.environ["PATH"],
+            "PI_CODING_AGENT_DIR": str(profile),
+            "PI_OFFLINE": "1",
+        },
+    ) as process:
+        deadline = threading.Timer(30, process.kill)
+        deadline.start()
+
+        def rpc(command: str, **fields: str) -> dict[str, Any]:
+            assert process.stdin and process.stdout
+            process.stdin.write(json.dumps({"type": command, **fields}) + "\n")
+            process.stdin.flush()
+            notification = None
+            for line in process.stdout:
+                event = json.loads(line)
+                if event["type"] == "response":
+                    assert event["success"], event
+                    if event["command"] == command and fields.get("message") != "ping":
+                        return notification or event
+                if event.get("method") == "notify":
+                    notification = event
+                if event["type"] == "agent_end" and fields.get("message") == "ping":
+                    return event
+            pytest.fail("Pi exited during RPC")
+
+        try:
+            commands = rpc("get_commands")["data"]["commands"]
+            assert sum(c["name"] == "rules" for c in commands) == int(
+                mode != "disabled"
+            )
+            if mode == "disabled":
+                return
+            empty = "No model request yet."
+            assert rpc("prompt", message="/rules").get("message") == empty
+            rpc("prompt", message="ping")
+            section = "\n\nRule user:rules/policy.md\nСекрет"
+            local = (
+                "\n\nRule project:suite/rules/extra.md\nLocal" if mode == "both" else ""
+            )
+            index = (
+                "\n\nAvailable via ai_dotfiles_rule:\n"
+                "project:suite/rules/policy.md — Подсказка"
+                if mode == "both"
+                else ""
+            )
+            assert len(requests) == 2
+            prompt = requests[1]["messages"][0]["content"]
+            assert prompt.count(section) == 1
+            assert prompt.count("\n\nRule project:") == int(mode == "both")
+            assert "PRIVATE" not in prompt
+            expected = [f"user:rules/policy.md (paths) — {len(section.encode())} bytes"]
+            if local:
+                assert local in prompt and index in prompt
+                expected.append(
+                    "project:suite/rules/extra.md (paths) — "
+                    f"{len(local.encode())} bytes"
+                )
+            size = len((section + local + index).encode())
+            expected.append(f"Total including discovery: {size} UTF-8 bytes")
+            report = rpc("prompt", message="/rules")["message"]
+            assert sorted(report.splitlines()) == sorted(expected)
+            rpc("prompt", message="ping")
+            assert len(requests) == 3
+            assert "Секрет" not in requests[2]["messages"][0]["content"]
+            assert rpc("prompt", message="/rules").get("message") == (
+                "No active rules.\n"
+                f"Total including discovery: {len(index.encode())} UTF-8 bytes"
+            )
+            rpc("new_session")
+            assert rpc("prompt", message="/rules").get("message") == empty
+            assert len(requests) == 3
+        finally:
+            deadline.cancel()
+            process.kill()
