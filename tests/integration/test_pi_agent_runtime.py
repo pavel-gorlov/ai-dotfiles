@@ -710,6 +710,26 @@ def test_absolute_link_to_project_root(
     assert "SECRET_RULE" in requests[1]["messages"][0]["content"]
 
 
+def test_nested_link_avoids_synthetic_rule(
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    (project / "private").mkdir()
+    (project / "src/subdir").mkdir(parents=True)
+    (project / "private/redirect").symlink_to("../src/subdir", target_is_directory=True)
+    (project / "jump").symlink_to("private/redirect", target_is_directory=True)
+    (project / "alias").symlink_to("jump/../config")
+    write = ["write", {"path": "alias", "content": "after"}]
+    params["script"] = json.dumps([[write], [write]])
+    params["snapshot"] = str(project / "src/config")
+    output = run_pi(project, profile, url, defaults=True)
+    assert params["bytes"] == "missing,missing,after", output[-1500:]
+    assert "PRIVATE_RULE" not in json.dumps(requests)
+    assert "DIRECTORY_RULE" in requests[1]["messages"][0]["content"]
+
+
 def test_rule_overrides(
     rules_profile: tuple[Path, Path],
     provider: tuple[str, list[dict[str, Any]], dict[str, str]],

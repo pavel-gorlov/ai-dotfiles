@@ -85,7 +85,9 @@ function projectPath(cwd, input, reading) {
 
 function followLinks(root, parts, depth) {
   if (depth > 40) return;
-  const path = join(...parts);
+  // An intermediate spelling containing .. has no lexical equivalent until
+  // the preceding links have been followed. Keep only unambiguous aliases.
+  const alias = parts.includes("..") ? undefined : join(...parts).split(sep).join("/");
   let canonical = root;
   for (const [index, part] of parts.entries()) {
     if (!part || part === ".") continue;
@@ -106,7 +108,7 @@ function followLinks(root, parts, depth) {
         const prefix = relative(root, base).split(sep);
         const linked = followLinks(root,
           [...prefix, ...suffix.split(sep), ...parts.slice(index + 1)], depth + 1);
-        return linked && [path.split(sep).join("/"), ...linked];
+        return linked && alias ? [alias, ...linked] : linked;
       }
     } catch (error) {
       if (error.code === "ENOENT") continue;
@@ -120,7 +122,7 @@ function followLinks(root, parts, depth) {
       return;
     }
   }
-  return [path, relative(root, canonical)].map(item => item.split(sep).join("/"));
+  return [relative(root, canonical).split(sep).join("/")];
 }
 
 function matches(path, selector) {
