@@ -110,7 +110,12 @@ handlers and only reports response status and headers afterwards. The owner
 gate ai-2qz78-6 blocks the parent delivery under ADR 2. Option one limits the
 receipt boundary to the managed extension and requires it to run last. Option
 two adds transport-specific verification and blocks retries without evidence.
-Keep that thread open pending the owner's decision. No migration or release.
+The owner selected **Подтверждать на этапе нашего расширения** under
+[ai-2qz78-6](../decisions/ai-2qz78-6_owner-decision.md), answered by owner at execution.
+The managed before_provider_request handler checks each required section.
+Load it last among system instruction rewriters. Later replacements cannot
+be verified by that handler. Native tests exercise both orders with a local
+provider. README and the packaged skill describe the boundary and retry risk.
 
 Planning lesson: test actual provider payload replacement after selection in
 both extension orders before promising that matching writes wait for verified
