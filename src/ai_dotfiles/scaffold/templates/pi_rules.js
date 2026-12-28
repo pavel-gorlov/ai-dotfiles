@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const lookup = "ai_dotfiles_rule";
@@ -48,8 +48,7 @@ export function windowsPath(target) {
   return drive ? drive[1].toUpperCase() + ":\\" + (drive[2] ?? "").replaceAll("/", "\\") : target;
 }
 
-function projectPath(cwd, input, depth = 0) {
-  if (depth > 40) return;
+function projectPath(cwd, input) {
   if (typeof input !== "string" || !input) return;
   const root = realpathSync(cwd);
   // Match Pi's resolveToCwd before checking links.
@@ -69,16 +68,31 @@ function projectPath(cwd, input, depth = 0) {
   }
   const path = relative(root, resolve(root, target));
   if (!path || isAbsolute(path) || path.split(sep)[0] === "..") return;
+  return followLinks(root, path.split(sep), 0);
+}
+
+function followLinks(root, parts, depth) {
+  if (depth > 40) return;
+  const path = join(...parts);
   let canonical = root;
-  const parts = path.split(sep);
   for (const [index, part] of parts.entries()) {
+    if (!part || part === ".") continue;
+    if (part === ".." && canonical === root) return;
     canonical = join(canonical, part);
     try {
       if (lstatSync(canonical).isSymbolicLink()) {
-        const destination = resolve(
-          canonical, "..", readlinkSync(canonical), ...parts.slice(index + 1),
-        );
-        const linked = projectPath(root, destination, depth + 1);
+        // Preserve .. until preceding links have been followed by the filesystem.
+        const target = readlinkSync(canonical);
+        let base = dirname(canonical);
+        let suffix = target;
+        if (isAbsolute(target)) {
+          if (!target.startsWith(root + sep)) return;
+          base = root;
+          suffix = target.slice(root.length + 1);
+        }
+        const prefix = relative(root, base).split(sep);
+        const linked = followLinks(root,
+          [...prefix, ...suffix.split(sep), ...parts.slice(index + 1)], depth + 1);
         return linked && [path.split(sep).join("/"), ...linked];
       }
     } catch (error) {

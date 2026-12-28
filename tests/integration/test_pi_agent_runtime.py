@@ -573,6 +573,7 @@ def rules_profile(
             "---\npaths: ['**/.env*','**/*.sops.yaml']\n"
             "always_on: true\n---\nSECRET_RULE"
         ),
+        "private": "---\npaths: [private/**]\n---\nPRIVATE_RULE",
         "other": "---\npaths: [src/]\n---\nDIRECTORY_RULE",
     }
     for key, body in rules.items():
@@ -658,6 +659,36 @@ def test_rule_writes(
     assert all(
         "Retry after receiving rules user:rules/secrets.md" in json.dumps(m)
         for m in requests[1]["messages"][-2:]
+    )
+
+
+@pytest.mark.parametrize("outside", [False, True])
+@pytest.mark.parametrize("exists", [False, True])
+def test_nested_rule_links(
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+    outside: bool,
+    exists: bool,
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    folder = (profile if outside else project) / "private"
+    (folder / "subdir").mkdir(parents=True)
+    (project / "jump").symlink_to(folder / "subdir", target_is_directory=True)
+    (project / "alias").symlink_to("jump/../config")
+    target = folder / "config"
+    if exists:
+        target.write_text("before")
+    write = ["write", {"path": "alias", "content": "after"}]
+    params["script"] = json.dumps([[write]] if outside else [[write], [write]])
+    params["snapshot"] = str(target)
+    output = run_pi(project, profile, url, defaults=True)
+    initial = "before" if exists else "missing"
+    assert params["bytes"] == (
+        f"{initial},after" if outside else f"{initial},{initial},after"
+    ), output[-1500:]
+    assert ["PRIVATE_RULE" in r["messages"][0]["content"] for r in requests] == (
+        [False, False] if outside else [False, True, True]
     )
 
 
