@@ -957,6 +957,44 @@ def test_rule_late_replacement(
     assert target.exists() == keep_body
 
 
+@pytest.mark.parametrize("later", [False, True], ids=["before-rules", "after-rules"])
+def test_rule_payload_order(
+    later: bool,
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    name = "zz-last.js" if later else "00-first.js"
+    (profile / "extensions" / name).write_text(
+        """
+        export default function(pi) {
+            pi.on("before_provider_request", ({ payload }) => {
+                const [head, ...history] = payload.messages;
+                return {
+                    ...payload,
+                    hadRule: head.content.includes("SECRET_RULE"),
+                    messages: [{ ...head, content: "FINAL" }, ...history],
+                };
+            });
+        }
+        """
+    )
+    target = project / ".env"
+    target.write_text("before")
+    write = ["write", {"path": str(target), "content": "after"}]
+    params["script"] = json.dumps([[write], [write]])
+    params["snapshot"] = str(target)
+    output = run_pi(project, profile, url, defaults=True)
+    assert len(requests) == 3, output[-1000:]
+    assert [r["hadRule"] for r in requests] == [False, True, True]
+    assert all(r["messages"][0]["content"] == "FINAL" for r in requests)
+    # Pi cannot expose replacements made after the selector's own check.
+    expected = "after" if later else "before"
+    assert params["bytes"] == f"before,before,{expected}"
+    assert target.read_text() == expected
+
+
 def test_rule_provider_payloads(rules_profile: tuple[Path, Path]) -> None:
     _, profile = rules_profile
     node = shutil.which("node")

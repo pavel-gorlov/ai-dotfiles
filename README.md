@@ -324,7 +324,8 @@ project. It adds each active rule body once per model request, preserving
 1. Nonempty `paths` takes priority. Use project-relative files, directories
    or POSIX globs such as `paths: ['**/.env*', '**/*.sops.yaml']`. A successful
    matching `read` activates the rule for the next request. Pi blocks a matching
-   `edit` or `write` until the model receives the rule, then allows a retry.
+   `edit` or `write` until the rule extension sees each required section in
+   the outgoing system instructions, then allows a retry.
 2. Set `always_on: true` to include a baseline even when it has a description.
 3. With only a `description`, Pi lists the scoped ID and description when
    `ai_dotfiles_rule` is enabled. The model can call it with
@@ -336,6 +337,13 @@ project. It adds each active rule body once per model request, preserving
 Path and lookup selections last through the current user turn. Only built-in
 file tools trigger path matching. Shell commands, prose and paths outside
 the project bypass it. Rules guide the model and grant no permissions.
+
+Load `ai-dotfiles-rules.js` **last among extensions that rewrite system
+instructions**. Pi 1.6.1 runs `before_provider_request` handlers in load
+order. The extension verifies each rule at its own handler. If a later handler
+removes the rule, the model can miss it while the retry still goes through.
+If the payload format is unrecognized, the matching write stays blocked.
+
 Each isolated `ai_dotfiles_agent` child selects rules in its own scope.
 For lookup, include `ai_dotfiles_rule` in the role and every caller's grants.
 
