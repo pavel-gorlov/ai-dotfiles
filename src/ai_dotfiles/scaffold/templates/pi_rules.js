@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,7 +48,16 @@ export function windowsPath(target) {
   return drive ? drive[1].toUpperCase() + ":\\" + (drive[2] ?? "").replaceAll("/", "\\") : target;
 }
 
-function projectPath(cwd, input) {
+// Pi 1.6.1 tools/path-utils.js: resolveReadPathAsync. Writes use the
+// requested spelling even when a different Unicode variant exists.
+function readPath(path) {
+  const nfd = path.normalize("NFD");
+  const curly = value => value.replaceAll("'", "’");
+  return [path, path.replace(/ (AM|PM)\./gi, "\u202f$1."), nfd, curly(path), curly(nfd)]
+    .find(existsSync);
+}
+
+function projectPath(cwd, input, reading) {
   if (typeof input !== "string" || !input) return;
   const root = realpathSync(cwd);
   // Match Pi's resolveToCwd before checking links.
@@ -66,7 +75,10 @@ function projectPath(cwd, input) {
       return;
     }
   }
-  const path = relative(root, resolve(root, target));
+  const absolute = resolve(root, target);
+  const actual = reading ? readPath(absolute) : absolute;
+  if (!actual) return;
+  const path = relative(root, actual);
   if (!path || isAbsolute(path) || path.split(sep)[0] === "..") return;
   return followLinks(root, path.split(sep), 0);
 }
@@ -182,8 +194,8 @@ export function activateRules(
     },
   });
 
-  function selectPath(input, ctx) {
-    const paths = projectPath(ctx.cwd, input.path);
+  function selectPath(event, ctx) {
+    const paths = projectPath(ctx.cwd, event.input.path, event.toolName === "read");
     const pending = [];
     if (!paths) return pending;
     for (const rule of available(ctx)) {
@@ -200,11 +212,11 @@ export function activateRules(
   }
 
   pi.on("tool_result", (event, ctx) => {
-    if (event.toolName === "read" && !event.isError && builtin("read")) selectPath(event.input, ctx);
+    if (event.toolName === "read" && !event.isError && builtin("read")) selectPath(event, ctx);
   });
   pi.on("tool_call", (event, ctx) => {
     if (!["edit", "write"].includes(event.toolName) || !builtin(event.toolName)) return;
-    const pending = selectPath(event.input, ctx);
+    const pending = selectPath(event, ctx);
     if (pending.length) {
       return { block: true, reason: "Retry after receiving rules " + pending.join(", ") };
     }
