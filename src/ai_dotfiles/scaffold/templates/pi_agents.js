@@ -12,6 +12,10 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 const toolName = "ai_dotfiles_agent";
 const ruleName = "ai_dotfiles_rule";
+const packagedEngineHash = "__RULE_ENGINE_SHA256__";
+
+// INSERT registry validation
+
 const builtins = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const validName = /^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/;
 
@@ -99,7 +103,12 @@ function readRules(root, scope, ownership, parent) {
   if (parent && (parent.rulesHash !== rulesHash || parent.engineHash !== engineHash)) {
     throw new Error("Pi rules changed during delegation");
   }
-  return { engine, registry, rulesHash, engineHash };
+  if (engineHash !== packagedEngineHash) {
+    throw new Error(`Unexpected Pi rule engine in ${scope} scope. Run ai-dotfiles reconcile` +
+      (scope === "user" ? " -g" : ""));
+  }
+  const records = validateRegistry(JSON.parse(registry), scope);
+  return { engine, records, rulesHash, engineHash };
 }
 
 function childArgs(model, tools, extension) {
@@ -238,7 +247,7 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent,
   if (parent && (parent.registryHash !== registryHash || parent.extensionHash !== extensionHash)) {
     throw new Error("Pi registry or extension changed during delegation");
   }
-  const { engine, registry, rulesHash, engineHash } = readRules(root, scope, ownership, parent);
+  const { engine, records, rulesHash, engineHash } = readRules(root, scope, ownership, parent);
   if (!ctx.model) throw new Error("No active Pi model");
   const { provider, id } = ctx.model;
   if (parent && (parent.provider !== provider || parent.id !== id)) {
@@ -256,15 +265,7 @@ async function dispatch(pi, { name, task, scope = "user" }, signal, ctx, parent,
     const guard = join(dir, "guard.js");
     const config = join(dir, "config.json");
     writeFileSync(guard, extension);
-    let records;
-    if (engine) {
-      const path = join(dir, "rules.mjs");
-      writeFileSync(path, engine);
-      // Only guard.js is a Pi entry point. The private engine exports pure
-      // validation and registration without loading ambient rule registries.
-      const { validateRegistry } = createRequire(guard)(path);
-      records = validateRegistry(JSON.parse(registry), scope);
-    }
+    if (engine) writeFileSync(join(dir, "rules.mjs"), engine);
     writeFileSync(config, JSON.stringify({
       provider, id, tools, prompt, name, scope, depth, cwd: ctx.cwd,
       records, rulesHash, engineHash,
@@ -293,7 +294,9 @@ export default function activate(pi) {
       });
       const path = join(dirname(config), "rules.mjs");
       const engine = regular(path);
-      if (digest(engine) !== parent.engineHash) throw new Error("Changed private rule engine");
+      if (parent.engineHash !== packagedEngineHash || digest(engine) !== parent.engineHash) {
+        throw new Error("Changed private rule engine");
+      }
       const { activateRules } = createRequire(config)(path);
       activateRules(pi, parent.records, () =>
         pi.getActiveTools().filter(tool => parent.tools.includes(tool)), parent.trustedRoot);

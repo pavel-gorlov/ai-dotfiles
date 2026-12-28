@@ -418,6 +418,25 @@ if (config) {
   }
 } else {
   activate(pi);
+  if (process.env.CASE.startsWith("rules-first")) {
+    const root = projectScope ? join(ctx.cwd,".pi") : process.env.PI_CODING_AGENT_DIR;
+    const owner = join(root,".ai-dotfiles-ownership.json");
+    const ownership = JSON.parse(readFileSync(owner));
+    const data = join(root,"ai-dotfiles","rules.json");
+    const path = join(root,"extensions","ai-dotfiles-rules.js");
+    const registry = JSON.parse(readFileSync(data));
+    registry.rules[0].body = "Changed policy";
+    const engine = 'throw new Error("Untrusted rule engine executed");';
+    writeFileSync(path,engine);
+    writeFileSync(data,JSON.stringify(registry));
+    ownership.rules.extension.sha256 = createHash("sha256")
+      .update(engine).digest("hex");
+    ownership.rules.registry.sha256 = createHash("sha256").update(readFileSync(data))
+      .digest("hex");
+    writeFileSync(owner,JSON.stringify(ownership));
+    childProcess.spawn = () => assert.fail("unexpected child spawn");
+    syncBuiltinESMExports();
+  }
   const controller = new AbortController();
   const name = replacing || (cancelling && process.env.CASE !== "windows-error")
     ? "team-lead" : "check";
@@ -451,6 +470,8 @@ if (config) {
     ("case", "expected"),
     [
         ("replace-extension", "replacement refused before spawn"),
+        ("rules-first-user", "Unexpected Pi rule engine in user scope"),
+        ("rules-first-project", "Unexpected Pi rule engine in project scope"),
         *[
             (f"rules-{action}-{scope}", "replacement refused before spawn")
             for scope in ("project", "user")
@@ -675,34 +696,6 @@ def test_rule_reads(
         ]
 
 
-def test_rule_windows_paths(rules_profile: tuple[Path, Path]) -> None:
-    _, profile = rules_profile
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("requires Node")
-    subprocess.run(
-        [
-            node,
-            "--input-type=module",
-            "-e",
-            r"""
-import assert from "node:assert/strict";
-import {windowsPath} from "./extensions/ai-dotfiles-rules.js";
-for (const prefix of ["/c","/C","/mnt/c","/cygdrive/c"]) {
-  assert.equal(windowsPath(prefix + "/work/.env"), "C:\\work\\.env");
-  assert.equal(windowsPath(prefix), "C:\\");
-}
-for (const path of ["//server/file","/catalog/.env","/c/work\\file"]) {
-  assert.equal(windowsPath(path), path);
-}
-""",
-        ],
-        cwd=profile,
-        check=True,
-        timeout=10,
-    )
-
-
 @pytest.mark.parametrize("mode", ["override", "shell", "blocks", "followup"])
 def test_rule_projection(
     rules_profile: tuple[Path, Path],
@@ -759,3 +752,31 @@ def test_rule_projection(
         assert all("BLOCK_PREFIX" in p for p in prompts)
     if mode == "followup":
         assert "QUEUED" in json.dumps(requests[-1])
+
+
+def test_rule_windows_paths(rules_profile: tuple[Path, Path]) -> None:
+    _, profile = rules_profile
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("requires Node")
+    subprocess.run(
+        [
+            node,
+            "--input-type=module",
+            "-e",
+            r"""
+import assert from "node:assert/strict";
+import {windowsPath} from "./extensions/ai-dotfiles-rules.js";
+for (const prefix of ["/c","/C","/mnt/c","/cygdrive/c"]) {
+  assert.equal(windowsPath(prefix + "/work/.env"), "C:\\work\\.env");
+  assert.equal(windowsPath(prefix), "C:\\");
+}
+for (const path of ["//server/file","/catalog/.env","/c/work\\file"]) {
+  assert.equal(windowsPath(path), path);
+}
+""",
+        ],
+        cwd=profile,
+        check=True,
+        timeout=10,
+    )
