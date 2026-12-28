@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -206,6 +207,23 @@ def test_agent_owner_schema_refusal(scope: tuple[Path, Path, Path, list[str]]) -
 
 RULE_DATA = Path("ai-dotfiles/rules.json")
 RULE_EXTENSION = Path("extensions/ai-dotfiles-rules.js")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="backslash is a separator")
+def test_invalid_domain_rule_id(scope: tuple[Path, Path, Path, list[str]]) -> None:
+    root, manifest, source, flags = scope
+    domain = source.parents[1] / "suite"
+    rules = domain / "rules"
+    rules.mkdir(parents=True)
+    (domain / "domain.json").write_text('{"name":"suite"}')
+    (rules / "good.md").write_text("Good policy")
+    invoke("add", *flags, "@suite")
+    files = [manifest, root / RULE_DATA, root / RULE_EXTENSION, root / OWNERSHIP]
+    before = [file.read_bytes() for file in files]
+    (rules / r"a\b.md").write_text("Invalid ID")
+    for args in [("install",), ("reconcile", "--check")]:
+        assert "Invalid Pi rule" in invoke(*args, *flags, expected=1)
+        assert [file.read_bytes() for file in files] == before
 
 
 def test_rule_lifecycle(scope: tuple[Path, Path, Path, list[str]]) -> None:
