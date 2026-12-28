@@ -573,6 +573,7 @@ def rules_profile(
             "---\npaths: ['**/.env*','**/*.sops.yaml']\n"
             "always_on: true\n---\nSECRET_RULE"
         ),
+        "quote": "---\npaths: ['it’s.txt']\n---\nQUOTE_RULE",
         "private": "---\npaths: [private/**]\n---\nPRIVATE_RULE",
         "other": "---\npaths: [src/]\n---\nDIRECTORY_RULE",
     }
@@ -722,6 +723,25 @@ export default function(pi) {
     for name in ["edit", "write", "read"]:
         assert "REMOTE_" + name in json.dumps(requests[1])
     assert "SECRET_RULE" not in json.dumps(requests)
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_rule_read_spelling(
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+    exact: bool,
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    (project / "it’s.txt").write_text("alternate")
+    if exact:
+        (project / "it's.txt").write_text("original")
+    params["script"] = json.dumps([[["read", {"path": "it's.txt"}]]])
+    output = run_pi(project, profile, url, defaults=True)
+    assert len(requests) == 2, output[-1500:]
+    result = json.dumps(requests[1]["messages"][-1])
+    assert ("original" if exact else "alternate") in result
+    assert ("QUOTE_RULE" in requests[1]["messages"][0]["content"]) == (not exact)
 
 
 def test_rule_reads(
