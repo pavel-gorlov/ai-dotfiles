@@ -98,9 +98,10 @@ function followLinks(root, parts, depth) {
         let base = dirname(canonical);
         let suffix = target;
         if (isAbsolute(target)) {
-          if (!target.startsWith(root + sep)) return;
+          const prefix = root.endsWith(sep) ? root : root + sep;
+          if (target !== root && !target.startsWith(prefix)) return;
           base = root;
-          suffix = target.slice(root.length + 1);
+          suffix = target.slice(prefix.length);
         }
         const prefix = relative(root, base).split(sep);
         const linked = followLinks(root,
