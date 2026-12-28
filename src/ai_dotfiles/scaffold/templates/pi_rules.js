@@ -189,12 +189,26 @@ export function activateRules(
 
   pi.on("context_with_system", ({ messages }, ctx) => {
     delivered.clear();
-    const head = messages.find(message => message.role === "system");
+    let head = messages.find(message => message.role === "system");
     if (!head) {
       report = { active: [], bytes: 0 };
       return;
     }
-    const history = messages.filter(message => message !== head);
+    const history = messages.filter(message => forced === undefined
+      ? message !== head : message.role !== "system");
+    if (forced !== undefined) {
+      // Mirror Pi's getCurrentTools and forced-prompt projection.
+      const tools = new Map();
+      for (const message of messages) {
+        if (message.role !== "system") continue;
+        for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+        for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
+      }
+      head = {
+        role: "system", content: forced, timestamp: head.timestamp ?? Date.now(),
+        ...(tools.size ? { toolsAdded: [...tools.values()] } : {}),
+      };
+    }
     const index = discoverable(ctx);
     const active = [];
     let suffix = "";
@@ -212,7 +226,7 @@ export function activateRules(
       suffix += "\n\nAvailable via ai_dotfiles_rule:\n" +
         index.map(rule => idOf(rule) + " — " + rule.description).join("\n");
     }
-    const prefix = forced ?? head.content;
+    const prefix = head.content;
     const content = Array.isArray(prefix)
       ? suffix ? [...prefix, { type: "text", text: suffix }] : prefix
       : prefix + suffix;
