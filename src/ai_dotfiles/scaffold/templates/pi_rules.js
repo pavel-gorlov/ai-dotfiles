@@ -1,25 +1,200 @@
-// Catalog Markdown stays in a data file, separate from executable extensions.
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const lookup = "ai_dotfiles_rule";
+const idOf = rule => rule.scope + ":" + rule.source;
+
+function validSelector(path) {
+  return typeof path === "string" && path.trim() === path &&
+    !/[\\:\x00-\x1f\x7f!#{}\[\]()]/.test(path) &&
+    !(path.endsWith("/") && /[*?]/.test(path)) &&
+    path.replace(/\/$/, "").split("/").every(part =>
+      part && part !== "." && part !== ".." && (!part.includes("**") || part === "**"));
+}
+
+export function validateRegistry(registry, scope) {
+  const hint = "Run ai-dotfiles reconcile" + (scope === "user" ? " -g" : "");
+  if (registry?.version !== 2 || registry.scope !== scope ||
+      !["user", "project"].includes(scope) || !Array.isArray(registry.rules)) {
+    throw new Error(`Invalid ${scope} Pi rules registry. ${hint}`);
+  }
+  const sources = new Set();
+  for (const rule of registry.rules) {
+    if (rule?.scope !== scope || typeof rule.source !== "string" ||
+        !rule.source.endsWith(".md") || /[\\\0]/.test(rule.source) ||
+        rule.source.split("/").some(part => !part || part === "." || part === "..") ||
+        sources.has(rule.source) || !Array.isArray(rule.paths) ||
+        !rule.paths.every(validSelector) || typeof rule.description !== "string" ||
+        typeof rule.always_on !== "boolean" || typeof rule.body !== "string" ||
+        !rule.body.trim()) {
+      throw new Error(`Invalid ${scope} Pi rule. ${hint}`);
+    }
+    sources.add(rule.source);
+  }
+  return registry.rules;
+}
+
+// Check every existing component, including dangling links. A write can create
+// a missing suffix, but an inaccessible ancestor cannot establish containment.
+function projectPath(cwd, input) {
+  if (typeof input !== "string" || !input) return;
+  const root = realpathSync(cwd);
+  // Match Pi's resolveToCwd before checking links.
+  let target = input.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ")
+    .replace(/^@/, "").replace(/^~(?=\/|$)/, () => homedir());
+  if (target.startsWith("file://")) {
+    try {
+      target = fileURLToPath(target);
+    } catch {
+      return;
+    }
+  }
+  const path = relative(root, resolve(root, target));
+  if (!path || isAbsolute(path) || path.split(sep)[0] === "..") return;
+  let current = root;
+  let canonical = root;
+  for (const part of path.split(sep)) {
+    current = join(current, part);
+    canonical = join(canonical, part);
+    try {
+      lstatSync(current);
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      return;
+    }
+    try {
+      canonical = realpathSync(current);
+      const resolved = relative(root, canonical);
+      if (isAbsolute(resolved) || resolved.split(sep)[0] === "..") return;
+    } catch {
+      return;
+    }
+  }
+  return [path, relative(root, canonical)].map(item => item.split(sep).join("/"));
+}
+
+function matches(path, selector) {
+  if (/[*?]/.test(selector)) return posix.matchesGlob(path, selector);
+  const literal = selector.replace(/\/$/, "");
+  return path === literal || path.startsWith(literal + "/");
+}
+
+export function activateRules(pi, records, effectiveTools = () => pi.getActiveTools()) {
+  const selected = new Map();
+  let delivered = new Set();
+  let report;
+
+  function reset() {
+    selected.clear();
+    delivered.clear();
+  }
+  pi.on("session_start", () => {
+    reset();
+    report = undefined;
+  });
+  pi.on("before_agent_start", reset);
+
+  function available(ctx) {
+    return records.filter(rule => rule.scope === "user" || ctx.isProjectTrusted());
+  }
+
+  function discoverable(ctx) {
+    if (!effectiveTools().includes(lookup)) return [];
+    return available(ctx).filter(rule =>
+      !rule.paths.length && !rule.always_on && rule.description);
+  }
+
+  pi.registerTool({
+    name: lookup,
+    label: "Load rule",
+    description: "Select a listed rule by exact scoped ID for the next request this turn.",
+    parameters: {
+      type: "object", properties: { id: { type: "string" } }, required: ["id"],
+      additionalProperties: false,
+    },
+    async execute(_, { id }, signal, update, ctx) {
+      if (!discoverable(ctx).some(rule => idOf(rule) === id)) {
+        throw new Error("Unknown or unavailable rule ID");
+      }
+      selected.set(id, "description");
+      return { content: [{ type: "text", text: "Selected " + id }], details: {} };
+    },
+  });
+
+  function selectPath(input, ctx) {
+    const paths = projectPath(ctx.cwd, input.path);
+    const pending = [];
+    if (!paths) return pending;
+    for (const rule of available(ctx)) {
+      if (!rule.paths.some(pattern => paths.some(path => matches(path, pattern)))) continue;
+      const id = idOf(rule);
+      selected.set(id, "paths");
+      if (!delivered.has(id)) pending.push(id);
+    }
+    return pending;
+  }
+  pi.on("tool_result", (event, ctx) => {
+    if (event.toolName === "read" && !event.isError) selectPath(event.input, ctx);
+  });
+  pi.on("tool_call", (event, ctx) => {
+    if (!["edit", "write"].includes(event.toolName)) return;
+    const pending = selectPath(event.input, ctx);
+    if (pending.length) {
+      return { block: true, reason: "Retry after receiving rules " + pending.join(", ") };
+    }
+  });
+
+  pi.on("context_with_system", ({ messages }, ctx) => {
+    const [head, ...history] = messages;
+    if (head?.role !== "system") return;
+    const index = discoverable(ctx);
+    const active = [];
+    let suffix = "";
+    for (const rule of available(ctx)) {
+      const id = idOf(rule);
+      const reason = rule.paths.length ? selected.get(id)
+        : rule.always_on ? "always_on"
+        : rule.description ? index.includes(rule) && selected.get(id) : "ambient";
+      if (!reason) continue;
+      const section = `\n\nRule ${id}\n${rule.body}`;
+      suffix += section;
+      active.push({ id, reason, bytes: Buffer.byteLength(section) });
+    }
+    if (index.length) {
+      suffix += "\n\nAvailable via ai_dotfiles_rule:\n" +
+        index.map(rule => idOf(rule) + " — " + rule.description).join("\n");
+    }
+    delivered = new Set(active.map(rule => rule.id));
+    report = { active, bytes: Buffer.byteLength(suffix) };
+    return { messages: [{ ...head, content: head.content + suffix }, ...history] };
+  });
+  return () => report;
+}
+
 export default function (pi) {
-  const path = fileURLToPath(new URL("../ai-dotfiles/rules.json", import.meta.url));
-  const owner = fileURLToPath(new URL("../.ai-dotfiles-ownership.json", import.meta.url));
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const path = join(root, "ai-dotfiles/rules.json");
+  const owner = join(root, ".ai-dotfiles-ownership.json");
   if (!lstatSync(path).isFile() || !lstatSync(owner).isFile()) {
     throw new Error("Expected regular Pi rule data and ownership files");
   }
   const registry = readFileSync(path);
   const ownership = JSON.parse(readFileSync(owner, "utf8"));
-  const { version, scope, prompt } = JSON.parse(registry);
   const hash = createHash("sha256").update(registry).digest("hex");
-  if (version !== 1 || ownership.version !== 1 || typeof prompt !== "string" ||
-      !["project", "user"].includes(scope) || (ownership.scope ?? "project") !== scope ||
-      ownership.rules?.registry?.sha256 !== hash) {
+  if (ownership.version !== 1 || ownership.rules?.registry?.sha256 !== hash) {
     throw new Error("Invalid Pi rule registry. Run ai-dotfiles status to check ownership.");
   }
-  pi.on("before_agent_start", (event, ctx) => {
-    if (scope === "project" && !ctx.isProjectTrusted()) return;
-    return { systemPrompt: event.systemPrompt + "\n\n" + prompt };
+  const records = validateRegistry(JSON.parse(registry), ownership.scope ?? "project");
+  const channel = "ai-dotfiles:rules";
+  const claim = { records, taken: false };
+  pi.events.emit(channel, claim);
+  if (claim.taken) return;
+  pi.events.on(channel, other => {
+    other.taken = true;
+    records.push(...other.records);
   });
+  activateRules(pi, records);
 }

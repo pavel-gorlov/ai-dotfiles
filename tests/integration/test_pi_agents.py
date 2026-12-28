@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -200,3 +201,77 @@ def test_retire_agents(installed: tuple[Path, Path, Path]) -> None:
             assert (root / "extensions/private.js").read_text() == "// private"
         if root == local:
             assert (profile / REGISTRY).is_file() and (profile / EXTENSION).is_file()
+
+
+def test_rule_scopes_and_reset(
+    installed: tuple[Path, Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],  # noqa: F811
+) -> None:
+    project, profile, catalog = installed
+    for origin, root, flags in [
+        ("user", catalog, ["-g"]),
+        ("project", catalog / "suite", []),
+    ]:
+        (root / "rules/policy.md").write_text(
+            f"---\ndescription: INDEX_{origin}\n---\nBODY_{origin}"
+        )
+        invoke("reconcile", *flags)
+    url, requests, params = provider
+    params["script"] = json.dumps(
+        [
+            [["ai_dotfiles_rule", {"id": "project:../rules/policy.md"}]],
+            [["ai_dotfiles_rule", {"id": "user:rules/policy.md"}]],
+        ]
+    )
+    output = run_pi(
+        project,
+        profile,
+        url,
+        "--tools",
+        "read,ai_dotfiles_rule",
+        defaults=True,
+        next_turn=True,
+    )
+    assert len(requests) == 4, output[-1200:]
+    prompts = [r["messages"][0]["content"] for r in requests]
+    for prompt in prompts:
+        assert prompt.count("INDEX_user") == prompt.count("INDEX_project") == 1
+        assert "BODY_project" not in prompt
+        assert "PROJECT_SENTINEL" in prompt and "PROFILE_SENTINEL" in prompt
+    assert [prompt.count("BODY_user") for prompt in prompts] == [0, 0, 1, 0]
+    assert "Unknown or unavailable rule ID" in json.dumps(requests[1])
+    assert "SECOND_TURN" in json.dumps(requests[-1])
+
+
+@pytest.mark.parametrize("scope", ["user", "project"])
+def test_rule_registry_refusal(installed: tuple[Path, Path, Path], scope: str) -> None:
+    project, profile, _ = installed
+    root = profile if scope == "user" else project / ".pi"
+    data = root / "ai-dotfiles/rules.json"
+    owner = root / ".ai-dotfiles-ownership.json"
+    ownership = json.loads(owner.read_text())
+    registry = json.dumps({"version": 1, "scope": scope, "prompt": "OBSOLETE"}).encode()
+    data.write_bytes(registry)
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("requires Node")
+    for diagnostic in [
+        "check ownership",
+        "ai-dotfiles reconcile" + (" -g" if scope == "user" else ""),
+    ]:
+        result = subprocess.run(
+            [
+                node,
+                "--input-type=module",
+                "-e",
+                "import run from './extensions/ai-dotfiles-rules.js'; run({});",
+            ],
+            cwd=root,
+            env={"HOME": str(profile.parent)},
+            timeout=5,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode and diagnostic in result.stderr, result.stderr
+        ownership["rules"]["registry"]["sha256"] = hashlib.sha256(registry).hexdigest()
+        owner.write_text(json.dumps(ownership))
