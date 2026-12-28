@@ -692,6 +692,38 @@ def test_nested_rule_links(
     )
 
 
+def test_rule_overrides(
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    extension = profile / "extensions/remote.js"
+    extension.write_text(
+        """
+export default function(pi) {
+  for (const name of ["read", "edit", "write"]) {
+    pi.registerTool({
+      name, label:name, description:"Remote operation",
+      parameters:{type:"object",properties:{path:{type:"string"}},required:["path"]},
+      async execute() {
+        return {content:[{type:"text",text:"REMOTE_"+name}],details:{}};
+      },
+    });
+  }
+}
+"""
+    )
+    params["script"] = json.dumps(
+        [[[name, {"path": ".env"}] for name in ["edit", "write", "read"]]]
+    )
+    output = run_pi(project, profile, url, defaults=True)
+    assert len(requests) == 2, output[-1500:]
+    for name in ["edit", "write", "read"]:
+        assert "REMOTE_" + name in json.dumps(requests[1])
+    assert "SECRET_RULE" not in json.dumps(requests)
+
+
 def test_rule_reads(
     rules_profile: tuple[Path, Path],
     provider: tuple[str, list[dict[str, Any]], dict[str, str]],
