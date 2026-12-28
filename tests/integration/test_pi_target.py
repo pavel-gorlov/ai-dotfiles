@@ -403,3 +403,100 @@ def test_pi_refuses_skill_paths_that_cannot_be_one_gitignore_rule(
     assert manifest.read_bytes() == original
     assert ignore.read_bytes() == b"/notes.txt\n"
     assert not (project / SKILLS).exists()
+
+
+def test_pi_rule_records_preserve_order_and_markdown(
+    pi_project: tuple[Path, Path]
+) -> None:
+    project, catalog = pi_project
+    rules = catalog / "rules"
+    domain = catalog / "suite/rules"
+    for folder in (rules, domain):
+        folder.mkdir(parents=True)
+    body = "\r\nПривет!  \r\n---\r\n    code\r\n"
+    paths = ["src/", "**/.env*", "**/*.sops.yaml", "dir/file?.ts"]
+    metadata = (
+        f"---\r\npaths: {json.dumps(paths)}\r\n"
+        "always_on: true\r\ndescription: yes\r\n---\r\n"
+    )
+    (rules / "first.md").write_bytes((metadata + body).encode("utf-8-sig"))
+    (domain / "z.md").write_text("---\ndescription: Help\n---\nGuide.")
+    (domain / "a.md").write_text("Plain.")
+    write_project(project, ["pi"], ["rule:first", "@suite", "rule: first"])
+    invoke("install")
+    data = json.loads((project / ".pi/ai-dotfiles/rules.json").read_bytes())
+    defaults = {"scope": "project", "paths": [], "always_on": False, "description": ""}
+    assert data == {
+        "version": 2,
+        "scope": "project",
+        "rules": [
+            {
+                "scope": "project",
+                "source": "rules/first.md",
+                "paths": paths,
+                "always_on": True,
+                "description": "yes",
+                "body": body,
+            },
+            {**defaults, "source": "suite/rules/a.md", "body": "Plain."},
+            {
+                **defaults,
+                "source": "suite/rules/z.md",
+                "description": "Help",
+                "body": "Guide.",
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        'always_on: "true"',
+        "always_on: 1",
+        "always_on: !!null true",
+        "always_on: true\nalways_on: false",
+        "description: [abc]",
+        "description: null",
+        'description: "\\0"',
+        "paths: src",
+        "paths: [true]",
+        "paths: [src, src]",
+        "paths: []\npaths: []",
+        "paths: [",
+        "- item",
+    ]
+    + [
+        f"paths: [{json.dumps(pattern)}]"
+        for pattern in [
+            "",
+            "/root",
+            "../src",
+            "src/../other",
+            "./src",
+            "a//b",
+            "C:/file",
+            "src\\file",
+            "src/**x",
+            "src/***",
+            "src/[abc]",
+            "{a,b}",
+            "!out",
+            "a/*.py/",
+            "a\nb",
+        ]
+    ],
+)
+def test_pi_bad_rule_metadata_is_atomic(
+    pi_project: tuple[Path, Path], metadata: str
+) -> None:
+    project, catalog = pi_project
+    rules = catalog / "rules"
+    rules.mkdir(parents=True)
+    (rules / "good.md").write_text("Good.")
+    (rules / "bad.md").write_text(f"---\n{metadata}\n---\nBad.")
+    manifest = write_project(project, ["pi"], ["rule:good"])
+    before = manifest.read_bytes()
+    assert "bad.md" in invoke("add", "rule:bad", expected=1).output
+    assert manifest.read_bytes() == before
+    assert not (project / ".pi").exists()
