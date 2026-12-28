@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -220,7 +221,17 @@ def test_rule_lifecycle(scope: tuple[Path, Path, Path, list[str]]) -> None:
     extension = root / RULE_EXTENSION
     data = json.loads(registry.read_bytes())
     assert data["scope"] == ("user" if flags else "project")
-    assert data["prompt"].count(content) == 1
+    assert data["version"] == 2
+    assert data["rules"] == [
+        {
+            "scope": data["scope"],
+            "source": rule.relative_to(source.parents[1]).as_posix(),
+            "paths": ["**/.env*"],
+            "always_on": False,
+            "description": "",
+            "body": content.split("---\n")[-1],
+        }
+    ]
     assert "secrets safe" not in extension.read_text()
     if not flags:
         patterns = (root.parent / ".gitignore").read_text().splitlines()
@@ -262,3 +273,106 @@ def test_rule_refusal_is_atomic(
     assert not (root / OWNERSHIP).exists()
     if problem == "foreign":
         assert (root / RULE_EXTENSION).read_text() == "// private"
+
+
+@pytest.fixture
+def installed_rule(
+    scope: tuple[Path, Path, Path, list[str]]
+) -> tuple[Path, Path, Path, list[str]]:
+    root, manifest, source, flags = scope
+    rule = source.parents[1] / "rules/policy.md"
+    rule.parent.mkdir()
+    rule.write_text("Original.")
+    invoke("add", *flags, "rule:policy")
+    return root, manifest, rule, flags
+
+
+@pytest.mark.parametrize("old", ["missing", "v1"])
+def test_rule_refresh_and_retirement(
+    installed_rule: tuple[Path, Path, Path, list[str]], old: str
+) -> None:
+    root, manifest, _, flags = installed_rule
+    registry = root / RULE_DATA
+    ownership = root / OWNERSHIP
+    original = registry.read_bytes()
+    if old == "missing":
+        registry.unlink()
+    else:
+        registry.write_text(
+            json.dumps(
+                {
+                    "scope": json.loads(original)["scope"],
+                    "version": 1,
+                    "prompt": "Original.",
+                }
+            )
+        )
+        data = json.loads(ownership.read_bytes())
+        digest = hashlib.sha256(registry.read_bytes()).hexdigest()
+        data["rules"]["registry"].update(sha256=digest, fingerprint=digest)
+        for record in data["rules"].values():
+            record["generator"] = 1
+        ownership.write_text(json.dumps(data))
+    before = manifest.read_bytes()
+    invoke("reconcile", *flags, "--check", expected=1)
+    invoke("reconcile", *flags)
+    assert registry.read_bytes() == original
+    assert manifest.read_bytes() == before
+    invoke("reconcile", *flags, "--check", "--strict")
+    invoke("remove", *flags, "rule:policy")
+    assert not any(
+        path.exists() for path in (registry, root / RULE_EXTENSION, ownership)
+    )
+
+
+@pytest.mark.parametrize("when", ["move", "publish", "source"])
+def test_rule_publication_race(
+    installed_rule: tuple[Path, Path, Path, list[str]],
+    when: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, manifest, rule, flags = installed_rule
+    registry = root / RULE_DATA
+    ownership = root / OWNERSHIP
+    before = [
+        path.read_bytes() for path in (ownership, manifest, root / RULE_EXTENSION)
+    ]
+    original = registry.read_bytes()
+    rule.write_text("New body.")
+    move = pi_install._move_leaf
+    publish = pi_install._publish_new
+
+    def race_move(src: Path, dst: Path, **kwargs: int | None) -> None:
+        if src == registry and when == "move":
+            registry.write_bytes(b"foreign")
+        move(src, dst, **kwargs)
+
+    def race_publish(source: Path, destination: Path, **kwargs: int | None) -> None:
+        if destination == registry and when == "publish":
+            registry.write_bytes(b"foreign")
+        if destination == ownership and when == "source":
+            rule.write_text("Changed again.")
+        publish(source, destination, **kwargs)
+
+    monkeypatch.setattr(pi_install, "_move_leaf", race_move)
+    monkeypatch.setattr(pi_install, "_publish_new", race_publish)
+    invoke("reconcile", *flags, expected=1)
+    assert registry.read_bytes() == (original if when == "source" else b"foreign")
+    assert before == [
+        path.read_bytes() for path in (ownership, manifest, root / RULE_EXTENSION)
+    ]
+
+
+def test_rule_peer_alias(scope: tuple[Path, Path, Path, list[str]]) -> None:
+    root, manifest, source, flags = scope
+    home = source.parents[3] / ".claude" if flags else root.parent / ".claude"
+    rules = source.parents[1] / "rules"
+    rules.mkdir()
+    (rules / "policy.md").write_text("Apply.")
+    root.mkdir()
+    home.mkdir(exist_ok=True)
+    (home / RULE_DATA.parent).symlink_to(root, target_is_directory=True)
+    before = manifest.read_bytes()
+    assert "aliases" in invoke("add", *flags, "rule:policy", expected=1)
+    assert manifest.read_bytes() == before
+    assert not list(root.iterdir())

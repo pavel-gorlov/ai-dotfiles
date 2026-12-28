@@ -1,9 +1,11 @@
 ---
 id: ai-6xv8w
 kind: task
-status: to_do
+status: wip
 created_at: '2026-12-28T06:48:15+00:00'
 parent: ai-2qz78
+pr_phases:
+  epic/ai-2qz78: [1, 2, 3]
 dependencies: []
 status_history:
 - at: '2026-12-28T06:48:15+00:00'
@@ -13,6 +15,11 @@ status_history:
   session:
     harness: codex
     id: 01a2ae94-9995-7c31-ad7a-9f14a04fddcf
+- at: '2026-12-28T06:57:05+00:00'
+  status: wip
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
 size: L
 ---
 
@@ -66,3 +73,13 @@ Q1–Q3, impact tags, scope multipliers, size S / M / L as in the epic; subtasks
 ## Journal
 
 Owner approval ai-2qz78-5 on 2026-12-28. Planning and cut live in the file-mode project.
+
+## Execution notes
+
+**to_do → wip.** epic/ai-2qz78, phases 1–3, single cut. Startup and selected
+pr_contract checks returned no-proven-cycle, unproven []. Work-check clear.
+Phase 1 sweep at e67f631: tasks/backlog/ai-6xv8w/ai-nvxw0*, full tm context,
+tasks/backlog/ai-2qz78*, ADRs ai-2qz78-1 through -5. Standing records:
+[{"impact":["time"],"options":[{"label":"Один повтор после проверки очереди","cost":"Один повтор и ожидание по очереди CI, если логи подтвердят сбой инфраструктуры."},{"label":"Ждать владельца","cost":"При таком сбое продолжение PR ждёт вашего решения."}],"context":"Решение 5 плана ai-da8nc. В репозитории CLI есть GitHub Actions для PR. Если проверка упадёт из-за инфраструктуры, допускаем один повтор после проверки очереди и логов или ждём владельца.","class":"ci-infra-retry","epic":"ai-da8nc","kind":"decision","status":"accepted","asked_by":"q2","recommended":"Один повтор после проверки очереди","blocks":["ai-da8nc"],"route":"block","id":"ai-da8nc-2","created_at":"2026-12-03T19:39:27+00:00","answer":{"option":"Один повтор после проверки очереди","note":"","by":"owner","at":"2026-12-03T19:42:42+00:00"},"status_history":[{"at":"2026-12-03T19:42:42+00:00","status":"accepted"}],"standing":true}]
+git diff --stat 18a40f6..HEAD -- src/ai_dotfiles/core/pi_install.py tests/integration/test_pi_agent_install.py tests/integration/test_pi_target.py
+exited 0, empty. No changed facts, no forks. ai-nvxw0 claimed, overlaps [].

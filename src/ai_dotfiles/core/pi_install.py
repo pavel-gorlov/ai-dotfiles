@@ -64,7 +64,7 @@ _AGENT_FILES = {
     "registry": Path("ai-dotfiles/agents.json"),
     "extension": Path("extensions/ai-dotfiles-agents.js"),
 }
-PI_RULE_VERSION = 1
+PI_RULE_VERSION = 2
 _RULE_FILES = {
     "registry": Path("ai-dotfiles/rules.json"),
     "extension": Path("extensions/ai-dotfiles-rules.js"),
@@ -274,13 +274,20 @@ def _snapshot(
 # Core scalar types, so ordinary strings such as "yes" must remain strings.
 _PI_YAML: Any = type("_PiYamlLoader", (yaml.BaseLoader,), {})
 _PI_YAML.add_implicit_resolver(
-    "tag:yaml.org,2002:null",  # Only the distinction from a string matters.
+    "tag:yaml.org,2002:null",
     re.compile(
-        r"^(?:~|[Nn]ull|NULL|[Tt]rue|TRUE|[Ff]alse|FALSE|"
+        r"^(?:~|[Nn]ull|NULL|"
         r"0o[0-7]+|0x[0-9a-fA-F]+|"
         r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?|"
         r"[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|)$"
     ),
+    None,
+)
+
+
+_PI_YAML.add_implicit_resolver(
+    "tag:yaml.org,2002:bool",
+    re.compile(r"^(?:[Tt]rue|TRUE|[Ff]alse|FALSE)$"),
     None,
 )
 
@@ -745,29 +752,86 @@ def _read_catalog_file(path: Path) -> bytes:
     return data
 
 
-def _rule_context(elements: Iterable[Element], catalog: Path, scope: PiScope) -> str:
-    """Keep instructions as data, including any applicability metadata."""
-    sections: list[str] = []
-    try:
-        for path in _markdown_sources(elements, catalog, ElementType.RULE):
-            try:
-                text = _read_catalog_file(path).decode("utf-8-sig").strip()
-            except UnicodeDecodeError as exc:
-                raise SourceError(f"Invalid UTF-8 in Pi rule {path}") from exc
-            if not text or "\x00" in text:
-                raise SourceError(f"Invalid Pi rule at {path}: empty or contains NUL")
-            label = path.relative_to(catalog).as_posix()
-            sections.append(f"## {label}\n\n{text}")
-    except OSError as exc:
-        raise SourceError(f"Cannot read Pi rules: {exc}") from exc
-    if not sections:
-        return ""
-    header = (
-        f"# ai-dotfiles rules ({scope})\n"
-        "Apply each rule within its stated scope. For rules with paths metadata, "
-        "apply the instructions only when working with matching paths."
-    )
-    return "\n\n".join([header, *sections])
+def _rule_string(node: Any) -> str:
+    if not isinstance(node, yaml.ScalarNode) or node.tag != "tag:yaml.org,2002:str":
+        raise ValueError("expected a string")
+    value: str = node.value
+    if "\x00" in value:
+        raise ValueError("NUL in metadata")
+    value.encode("utf-8")
+    return value
+
+
+def _rule_path(node: Any) -> str:
+    pattern = _rule_string(node)
+    parts = pattern.removesuffix("/").split("/")
+    if (
+        pattern != pattern.strip()
+        or re.search(r"[\\:\x00-\x1f\x7f!#{}\[\]()]", pattern)
+        or any(
+            part in {"", ".", ".."} or ("**" in part and part != "**") for part in parts
+        )
+        or (pattern.endswith("/") and ("*" in pattern or "?" in pattern))
+    ):
+        raise ValueError(f"invalid paths selector {pattern!r}")
+    return pattern
+
+
+def _rule_record(content: bytes, source: str, scope: PiScope) -> dict[str, object]:
+    text = content.decode("utf-8-sig")
+    if "\x00" in text:
+        raise ValueError("contains NUL")
+    paths: list[str] = []
+    always_on = False
+    description = ""
+    body = text
+    opening = re.match(r"---[ \t]*\r?\n", text)
+    if opening:
+        closing = re.compile(r"^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE).search(
+            text, opening.end()
+        )
+        if not closing:
+            raise ValueError("unterminated frontmatter")
+        body = text[closing.end() :]
+        document = yaml.compose(text[opening.end() : closing.start()], Loader=_PI_YAML)
+        if document is not None and not isinstance(document, yaml.MappingNode):
+            raise ValueError("expected a frontmatter mapping")
+        seen: set[str] = set()
+        for key, value in document.value if document else []:
+            field = _rule_string(key)
+            if field in seen:
+                raise ValueError(f"duplicate field {field!r}")
+            seen.add(field)
+            if field == "paths":
+                if (
+                    not isinstance(value, yaml.SequenceNode)
+                    or value.tag != "tag:yaml.org,2002:seq"
+                ):
+                    raise ValueError("expected a paths list")
+                paths = [_rule_path(item) for item in value.value]
+                if len(set(paths)) != len(paths):
+                    raise ValueError("duplicate paths selector")
+            elif field == "always_on":
+                if (
+                    not isinstance(value, yaml.ScalarNode)
+                    or value.tag != "tag:yaml.org,2002:bool"
+                    or value.value
+                    not in {"true", "True", "TRUE", "false", "False", "FALSE"}
+                ):
+                    raise ValueError("expected boolean always_on")
+                always_on = value.value.lower() == "true"
+            elif field == "description":
+                description = _rule_string(value).strip()
+    if not body.strip():
+        raise ValueError("empty body")
+    return {
+        "scope": scope,
+        "source": source,
+        "paths": paths,
+        "always_on": always_on,
+        "description": description,
+        "body": body,
+    }
 
 
 def _collect_generated(
@@ -790,10 +854,21 @@ def _collect_generated(
         files[layout.directory / _AGENT_FILES["extension"]] = _extension_template(
             "pi_agents.js"
         )
-    rules = _rule_context(elements, catalog, layout.scope)
+    rules = []
+    try:
+        for path in _markdown_sources(elements, catalog, ElementType.RULE):
+            source = path.relative_to(catalog).as_posix()
+            try:
+                rules.append(
+                    _rule_record(_read_catalog_file(path), source, layout.scope)
+                )
+            except (ValueError, yaml.YAMLError, RecursionError) as exc:
+                raise SourceError(f"Invalid Pi rule {source}: {exc}") from exc
+    except OSError as exc:
+        raise SourceError(f"Cannot read Pi rules: {exc}") from exc
     if rules:
         files[layout.directory / _RULE_FILES["registry"]] = _json_bytes(
-            {"version": PI_RULE_VERSION, "scope": layout.scope, "prompt": rules}
+            {"version": PI_RULE_VERSION, "scope": layout.scope, "rules": rules}
         )
         files[layout.directory / _RULE_FILES["extension"]] = _extension_template(
             "pi_rules.js"

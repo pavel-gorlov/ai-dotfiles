@@ -1,7 +1,7 @@
 ---
 id: ai-nvxw0
 kind: subtask
-status: backlog
+status: done
 created_at: '2026-12-28T06:48:20+00:00'
 parent: ai-6xv8w
 context_files:
@@ -15,6 +15,21 @@ phase: 1
 status_history:
 - at: '2026-12-28T06:48:20+00:00'
   status: backlog
+- at: '2026-12-28T06:57:43+00:00'
+  status: to_do
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
+- at: '2026-12-28T06:59:25+00:00'
+  status: wip
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
+- at: '2026-12-28T07:04:30+00:00'
+  status: done
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
 ---
 
 # Publish structured Pi rule metadata
@@ -55,5 +70,11 @@ Open points: scope/ID contract fixed by epic decisions 1 and 4. Share the glob f
 
 ## Definition of done
 
-- [ ] Publish ordered scoped v2 records with stable relative IDs and intact Markdown. Cover domain and standalone inputs, malformed selectors and globs.
-- [ ] Verify idempotent install, missing or old registry refresh, safe retirement, peer aliases and publication races in both scopes.
+- [x] Publish ordered scoped v2 records with stable relative IDs and intact Markdown. Cover domain and standalone inputs, malformed selectors and globs.
+- [x] Verify idempotent install, missing or old registry refresh, safe retirement, peer aliases and publication races in both scopes.
+
+## Execution notes
+
+**to_do → wip.** Isolated writer, epic/ai-2qz78, no overlaps.
+
+**wip → done.** v2 publication, source and ownership guard checks passed. 127 tests including tests/unit/test_targets.py, both installation suites. Ruff, Black, mypy src/ and git diff --check passed.
