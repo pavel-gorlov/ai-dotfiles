@@ -54,7 +54,7 @@ def test_scope_registry(tmp_path: Path) -> None:
 
 
 def test_selected_skills_and_tool_order(tmp_path: Path) -> None:
-    _agent(tmp_path, "worker", "tools: Read, Bash\nskills: [z, a]")
+    _agent(tmp_path, "worker", "tools: Read, Bash, ai_dotfiles_rule\nskills: [z, a]")
     roots = {}
     for name in ("a", "z"):
         root = tmp_path / "skills" / name
@@ -63,7 +63,7 @@ def test_selected_skills_and_tool_order(tmp_path: Path) -> None:
         roots[name] = root
     selection = parse_elements(["agent:worker", "agent:worker", "rule:other"])
     role = resolve_roles(selection, tmp_path, roots)["worker"]
-    assert role.tools == ("read", "bash")
+    assert role.tools == ("read", "bash", "ai_dotfiles_rule")
     assert [skill.text for skill in role.skills] == ["z", "a"]
 
 

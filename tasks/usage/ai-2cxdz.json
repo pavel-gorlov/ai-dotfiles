@@ -1,0 +1,162 @@
+{
+  "format": 1,
+  "task": "ai-2cxdz",
+  "snapshot_at": "2026-12-28T07:25:49+00:00",
+  "last_exit": "2026-12-28T07:25:49+00:00",
+  "partial": {
+    "recorded": [],
+    "computed": []
+  },
+  "unparsed": 199,
+  "totals": {
+    "tokens": {
+      "gpt-6.2-sol": {
+        "input": 83773,
+        "cache_read": 9862145,
+        "cache_write": 0,
+        "output": 10429,
+        "reasoning": 1367
+      },
+      "codex-auto-review": {
+        "input": 126979,
+        "cache_read": 873521,
+        "cache_write": 0,
+        "output": 300,
+        "reasoning": 369
+      }
+    },
+    "time": {
+      "wall_clock": 631.0,
+      "active": 631.0,
+      "owner_wait": 0.0,
+      "idle": 0.0
+    },
+    "unattributed": {
+      "tokens": 0,
+      "share": 0.0
+    },
+    "stages": {
+      "skill": {},
+      "agent": {}
+    }
+  },
+  "intervals": {
+    "wall_clock": [
+      [
+        "2026-12-28T07:15:18+00:00",
+        "2026-12-28T07:25:49+00:00"
+      ]
+    ],
+    "active": [
+      [
+        "2026-12-28T07:15:18+00:00",
+        "2026-12-28T07:25:49+00:00"
+      ]
+    ],
+    "owner_wait": [],
+    "idle": []
+  },
+  "codex_roots": {
+    "01a2b91c-c76f-7c41-a58b-405b89a694a2": "01a2ae94-9995-7c31-ad7a-9f14a04fddcf"
+  },
+  "commits": [],
+  "uncommitted_tail": {
+    "tokens": {
+      "gpt-6.2-sol": {
+        "input": 83773,
+        "cache_read": 9862145,
+        "cache_write": 0,
+        "output": 10429,
+        "reasoning": 1367
+      },
+      "codex-auto-review": {
+        "input": 126979,
+        "cache_read": 873521,
+        "cache_write": 0,
+        "output": 300,
+        "reasoning": 369
+      }
+    },
+    "time": {
+      "wall_clock": 631.0,
+      "active": 631.0,
+      "owner_wait": 0.0,
+      "idle": 0.0
+    },
+    "after": null
+  },
+  "sessions": [
+    {
+      "harness": "codex",
+      "id": "01a2ae94-9995-7c31-ad7a-9f14a04fddcf",
+      "bound": true,
+      "first": "2026-12-25T19:02:01.280000+00:00",
+      "last": "2026-12-28T07:25:49.536000+00:00",
+      "tokens": {
+        "gpt-6.2-sol": {
+          "input": 83773,
+          "cache_read": 9862145,
+          "cache_write": 0,
+          "output": 10429,
+          "reasoning": 1367
+        },
+        "codex-auto-review": {
+          "input": 126979,
+          "cache_read": 873521,
+          "cache_write": 0,
+          "output": 300,
+          "reasoning": 369
+        }
+      },
+      "time": {
+        "wall_clock": 631.0,
+        "active": 631.0,
+        "owner_wait": 0.0,
+        "idle": 0.0
+      },
+      "stages": {
+        "skill": {},
+        "agent": {}
+      },
+      "unattributed": {
+        "tokens": 0,
+        "share": 0.0
+      },
+      "unparsed": 199,
+      "caveats": [
+        "autocompaction tokens are missing from Codex totals"
+      ],
+      "intervals": {
+        "active": [
+          [
+            "2026-12-28T07:15:18+00:00",
+            "2026-12-28T07:25:49+00:00"
+          ]
+        ],
+        "owner_wait": []
+      },
+      "slices": [
+        {
+          "at": null,
+          "subject": null,
+          "tokens": {
+            "gpt-6.2-sol": {
+              "input": 83773,
+              "cache_read": 9862145,
+              "cache_write": 0,
+              "output": 10429,
+              "reasoning": 1367
+            },
+            "codex-auto-review": {
+              "input": 126979,
+              "cache_read": 873521,
+              "cache_write": 0,
+              "output": 300,
+              "reasoning": 369
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

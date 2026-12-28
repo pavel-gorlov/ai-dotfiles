@@ -1,7 +1,7 @@
 ---
 id: ai-2cxdz
 kind: subtask
-status: backlog
+status: done
 created_at: '2026-12-28T06:48:20+00:00'
 parent: ai-6xv8w
 context_files:
@@ -18,6 +18,21 @@ phase: 2
 status_history:
 - at: '2026-12-28T06:48:20+00:00'
   status: backlog
+- at: '2026-12-28T07:15:17+00:00'
+  status: to_do
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
+- at: '2026-12-28T07:15:18+00:00'
+  status: wip
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
+- at: '2026-12-28T07:25:49+00:00'
+  status: done
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
 dependencies:
 - ai-d4bc1
 ---
@@ -63,5 +78,11 @@ Open points: use the engine contract from ai-d4bc1. A changed digest stops deleg
 
 ## Definition of done
 
-- [ ] Test explicit ai_dotfiles_rule grants, absent parent grant, read-only and empty allowlists, independent selection in both scopes and no prompt leakage.
-- [ ] Prove registry changes or removal during delegation fail closed and guard activation works for worker and coordinator without sibling files.
+- [x] Test explicit ai_dotfiles_rule grants, absent parent grant, read-only and empty allowlists, independent selection in both scopes and no prompt leakage.
+- [x] Prove registry changes or removal during delegation fail closed and guard activation works for worker and coordinator without sibling files.
+
+## Execution notes
+
+**to_do → wip.** Isolated writer, epic/ai-2qz78, no overlaps.
+
+**wip → done.** Verified scoped activation, grant intersection and refusal on registry tamper/removal. 63 native and unit checks passed, 12 cleanup rechecks passed, Ruff Black mypy and git diff --check clean. Phase 2 gates met.

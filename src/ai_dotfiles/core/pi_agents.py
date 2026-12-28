@@ -18,7 +18,17 @@ from ai_dotfiles.core.errors import SourceError
 PI_AGENT_VERSION = 1
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
 _FIELDS = {"name", "description", "skills", "tools", "model", "color"}
-_TOOLS = {"read", "write", "edit", "bash", "grep", "find", "ls", "ai_dotfiles_agent"}
+_TOOLS = {
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "grep",
+    "find",
+    "ls",
+    "ai_dotfiles_agent",
+    "ai_dotfiles_rule",
+}
 
 
 @dataclass(frozen=True)
