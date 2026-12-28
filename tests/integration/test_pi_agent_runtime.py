@@ -696,7 +696,7 @@ def test_rule_reads(
         ]
 
 
-@pytest.mark.parametrize("mode", ["override", "shell", "blocks", "followup"])
+@pytest.mark.parametrize("mode", ["override", "replace", "shell", "blocks", "followup"])
 def test_rule_projection(
     rules_profile: tuple[Path, Path],
     provider: tuple[str, list[dict[str, Any]], dict[str, str]],
@@ -705,7 +705,11 @@ def test_rule_projection(
     project, profile = rules_profile
     url, requests, params = provider
     extension = profile / "extensions/00-prefix.js"
+    (project / "AGENTS.md").write_text("ORIGINAL_PREFIX")
     setup = {
+        "replace": """
+            pi.on("before_agent_start", () => ({systemPrompt: "CUSTOM_PREFIX"}));
+        """,
         "override": """
             pi.on("before_agent_start", event => ({
                 systemPrompt: event.systemPrompt + " PRESET",
@@ -744,7 +748,11 @@ def test_rule_projection(
     )
     assert all(p.count("BASE_RULE") == 1 for p in prompts)
     assert secret.read_text() == "done"
+    if mode == "replace":
+        assert all(p.startswith("CUSTOM_PREFIX") for p in prompts)
+        assert all("ORIGINAL_PREFIX" not in p for p in prompts)
     if mode == "override":
+        assert all(p.count("ORIGINAL_PREFIX") == 1 for p in prompts)
         assert all(p.count("PRESET") == 1 for p in prompts)
     if mode == "shell":
         assert "SHELL_FIRST" in json.dumps(requests[0])
