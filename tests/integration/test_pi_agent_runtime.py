@@ -800,3 +800,27 @@ for (const path of ["//server/file","/catalog/.env","/c/work\\file"]) {
         check=True,
         timeout=10,
     )
+
+
+def test_rule_late_replacement(
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    (profile / "extensions/zz-last.js").write_text(
+        """
+        export default function(pi) {
+            pi.on("context_with_system", ({ messages }) => ({
+                messages: [{ ...messages[0], content: "FINAL" }, ...messages.slice(1)],
+            }));
+        }
+    """
+    )
+    target = project / ".env"
+    write = ["write", {"path": str(target), "content": "bad"}]
+    params["script"] = json.dumps([[write], [write]])
+    output = run_pi(project, profile, url, defaults=True)
+    assert len(requests) == 3, output[-1000:]
+    assert all("SECRET_RULE" not in r["messages"][0]["content"] for r in requests)
+    assert not target.exists()

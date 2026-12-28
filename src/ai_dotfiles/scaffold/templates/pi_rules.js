@@ -106,12 +106,14 @@ export function activateRules(
   pi, records, effectiveTools = () => pi.getActiveTools(), trustedRoot,
 ) {
   const selected = new Map();
-  let delivered = new Set();
+  const delivered = new Set();
+  let pendingSuffix;
   let report;
 
   function reset() {
     selected.clear();
     delivered.clear();
+    pendingSuffix = undefined;
   }
   pi.on("session_start", () => {
     reset();
@@ -191,6 +193,7 @@ export function activateRules(
 
   pi.on("context_with_system", ({ messages }, ctx) => {
     delivered.clear();
+    pendingSuffix = undefined;
     let head = messages.find(message => message.role === "system");
     if (!head) {
       report = { active: [], bytes: 0 };
@@ -232,9 +235,23 @@ export function activateRules(
     const content = Array.isArray(prefix)
       ? suffix ? [...prefix, { type: "text", text: suffix }] : prefix
       : prefix + suffix;
-    delivered = new Set(active.map(rule => rule.id));
+    pendingSuffix = suffix;
     report = { active, bytes: Buffer.byteLength(suffix) };
     return { messages: [{ ...head, content }, ...history] };
+  });
+  // Pi has now run every context_with_system handler and serialized the
+  // request. Unknown wire formats cannot establish first-write delivery.
+  pi.on("before_provider_request", ({ payload }) => {
+    delivered.clear();
+    if (!pendingSuffix) return;
+    const matches = text => typeof text === "string" && text.includes(pendingSuffix);
+    const contains = content => matches(content) ||
+      (Array.isArray(content) && content.some(block => matches(block?.text)));
+    if (contains(payload?.system) || contains(payload?.instructions) ||
+        payload?.messages?.some?.(message =>
+          ["system", "developer"].includes(message.role) && contains(message.content))) {
+      for (const rule of report.active) delivered.add(rule.id);
+    }
   });
   pi.registerCommand("rules", {
     description: "Show active catalog rules in the latest model request",
