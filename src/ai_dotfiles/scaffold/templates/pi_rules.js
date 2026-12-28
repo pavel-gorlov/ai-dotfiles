@@ -39,13 +39,25 @@ export function validateRegistry(registry, scope) {
 
 // Check every existing component, including dangling links. A write can create
 // a missing suffix, but an inaccessible ancestor cannot establish containment.
+// Pi 1.6.1 utils/paths.js: normalizeWindowsShellPath
+export function windowsPath(target) {
+  if (target.includes("\\")) return target;
+  const drive = target.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
+  return drive ? drive[1].toUpperCase() + ":\\" + (drive[2] ?? "").replaceAll("/", "\\") : target;
+}
+
 function projectPath(cwd, input, depth = 0) {
   if (depth > 40) return;
   if (typeof input !== "string" || !input) return;
   const root = realpathSync(cwd);
   // Match Pi's resolveToCwd before checking links.
   let target = input.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ")
-    .replace(/^@/, "").replace(/^~(?=\/|$)/, () => homedir());
+    .replace(/^@/, "");
+  if (process.platform === "win32") target = windowsPath(target);
+  if (target === "~" || target.startsWith("~/") ||
+      (sep === "\\" && target.startsWith("~\\"))) {
+    target = join(homedir(), target.slice(2));
+  }
   if (target.startsWith("file://")) {
     try {
       target = fileURLToPath(target);
