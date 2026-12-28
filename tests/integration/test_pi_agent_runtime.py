@@ -693,6 +693,23 @@ def test_nested_rule_links(
     )
 
 
+def test_absolute_link_to_project_root(
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    (project / "alias").symlink_to(project.resolve(), target_is_directory=True)
+    target = project / ".env"
+    target.write_text("before")
+    write = ["write", {"path": "alias/.env", "content": "after"}]
+    params["script"] = json.dumps([[write], [write]])
+    params["snapshot"] = str(target)
+    output = run_pi(project, profile, url, defaults=True)
+    assert params["bytes"] == "before,before,after", output[-1500:]
+    assert "SECRET_RULE" in requests[1]["messages"][0]["content"]
+
+
 def test_rule_overrides(
     rules_profile: tuple[Path, Path],
     provider: tuple[str, list[dict[str, Any]], dict[str, str]],
