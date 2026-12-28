@@ -922,12 +922,19 @@ for (const path of ["//server/file","/catalog/.env","/c/work\\file"]) {
     )
 
 
+@pytest.mark.parametrize("keep_body", [False, True])
 def test_rule_late_replacement(
+    keep_body: bool,
     rules_profile: tuple[Path, Path],
     provider: tuple[str, list[dict[str, Any]], dict[str, str]],
 ) -> None:
     project, profile = rules_profile
     url, requests, params = provider
+    replacement = (
+        'messages[0].content.split("Available via ai_dotfiles_rule:")[0]'
+        if keep_body
+        else '"FINAL"'
+    )
     (profile / "extensions/zz-last.js").write_text(
         """
         export default function(pi) {
@@ -935,15 +942,19 @@ def test_rule_late_replacement(
                 messages: [{ ...messages[0], content: "FINAL" }, ...messages.slice(1)],
             }));
         }
-    """
+    """.replace(
+            '"FINAL"', replacement
+        )
     )
     target = project / ".env"
     write = ["write", {"path": str(target), "content": "bad"}]
     params["script"] = json.dumps([[write], [write]])
     output = run_pi(project, profile, url, defaults=True)
     assert len(requests) == 3, output[-1000:]
-    assert all("SECRET_RULE" not in r["messages"][0]["content"] for r in requests)
-    assert not target.exists()
+    prompts = [r["messages"][0]["content"] for r in requests]
+    assert all("Available via ai_dotfiles_rule" not in p for p in prompts)
+    assert ["SECRET_RULE" in p for p in prompts] == [False, keep_body, keep_body]
+    assert target.exists() == keep_body
 
 
 def test_rule_provider_payloads(rules_profile: tuple[Path, Path]) -> None:
