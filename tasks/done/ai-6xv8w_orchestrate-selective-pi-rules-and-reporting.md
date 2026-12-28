@@ -99,3 +99,19 @@ exited 0, empty. No changed facts, no forks. ai-nvxw0 claimed, overlaps [].
 **ai-2cxdz → ai-9nzye.** Phase 3 epic/ai-2qz78 @ 260c7c2. Read tasks/backlog/ai-6xv8w/ai-9*, full tm context including README.md, packaged skill, pi_rules.js, test_pi_agents.py, tasks/backlog/ai-2qz78* Pre-decided decisions and accepted ADRs 1–5. Standing JSON unchanged as retained above. git diff --stat 18a40f6..HEAD -- src/ai_dotfiles/scaffold/templates/pi_rules.js tests/integration/test_pi_agents.py README.md src/ai_dotfiles/scaffold/templates/builtin_ai_dotfiles_skill.md exited 0, pi_rules.js 200 and test_pi_agents.py 146 lines of diff. Existing snapshot and tests match design. No corrections, forks or additional questions. Prior-work check found only our planning commit e67f631 and own branch. Pre-flight clear. Full local gates and RPC /rules checks required.
 
 **Phase 3 → final gate.** Verified 2/2 on all four direct items against publication, parent selector, child isolation and report commits in order. The RPC fixture verified reports against actual managed UTF-8 fragments with no additional request. The Pi mock needed registerCommand after /rules, corrected in bd739d4 and verified in 12 cleanup cases. Pi 1.6.1 and Node 24, 382/382 Pi and target tests, zero skips. Full pytest: 2921 passed; the 24 DSH runtime setups required canonical local RC2 fixture path (normalise with pwd -P). All 24 passed on rerun, 2945/2945 total across both invocations. Ruff check src/ tests/, Black --check src/ tests/, mypy src/, git diff --check origin/main...HEAD and tm validate --all passed. README.md and bundled skill aligned. Final PR gate ready.
+
+**Review → delivery decision.** PR #35 at d418dd8 passed CI. Reconciled all
+14 findings in the first two batches. On delta review, four independent items
+cover symlink resolution and provider payload formats. Technical scope
+correction: the prior guard pins its engine in core/pi_install.py at generation.
+
+FORK: PR #35 JhGHx. The Pi 1.6.1 extension runner chains before_provider_request
+handlers and only reports response status and headers afterwards. The owner
+gate ai-2qz78-6 blocks the parent delivery under ADR 2. Option one limits the
+receipt boundary to the managed extension and requires it to run last. Option
+two adds transport-specific verification and blocks retries without evidence.
+Keep that thread open pending the owner's decision. No migration or release.
+
+Planning lesson: test actual provider payload replacement after selection in
+both extension orders before promising that matching writes wait for verified
+delivery. The reporting boundary in ADR 3 does not settle mutation policy.
