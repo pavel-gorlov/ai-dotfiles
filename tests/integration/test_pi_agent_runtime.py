@@ -710,6 +710,30 @@ def test_absolute_link_to_project_root(
     assert "SECRET_RULE" in requests[1]["messages"][0]["content"]
 
 
+def test_intermediate_rule_alias_after_parent_step(
+    rules_profile: tuple[Path, Path],
+    provider: tuple[str, list[dict[str, Any]], dict[str, str]],
+) -> None:
+    project, profile = rules_profile
+    url, requests, params = provider
+    (project / "app").mkdir()
+    (project / "settings").mkdir()
+    (project / "app/config").symlink_to("../.env")
+    (project / ".env").symlink_to("settings/local")
+    target = project / "settings/local"
+    target.write_text("before")
+    write = ["write", {"path": "app/config", "content": "after"}]
+    params["script"] = json.dumps([[write], [write]])
+    params["snapshot"] = str(target)
+    output = run_pi(project, profile, url, defaults=True)
+    assert params["bytes"] == "before,before,after", output[-1500:]
+    assert [r["messages"][0]["content"].count("SECRET_RULE") for r in requests] == [
+        0,
+        1,
+        1,
+    ]
+
+
 def test_nested_link_avoids_synthetic_rule(
     rules_profile: tuple[Path, Path],
     provider: tuple[str, list[dict[str, Any]], dict[str, str]],
