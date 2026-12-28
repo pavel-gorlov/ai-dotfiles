@@ -127,11 +127,13 @@ export function activateRules(
   // Pi 1.6.1 copies these options before each request and projects a forced
   // prompt after context_with_system. Move that projection into our handler.
   pi.on("agent_start", () => {
-    forced = options?.forceSystemPrompt;
+    // Automatic retries start another agent without before_agent_start.
+    if (!options) return;
+    forced = options.forceSystemPrompt;
     if (forced !== undefined) options.forceSystemPrompt = undefined;
     options = undefined;
   });
-  pi.on("agent_end", () => { forced = undefined; });
+  pi.on("agent_settled", () => { forced = undefined; });
   pi.on("message_start", ({ message }) => {
     if (message.role === "user") reset();
   });

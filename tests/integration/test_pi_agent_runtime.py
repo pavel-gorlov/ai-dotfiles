@@ -63,6 +63,11 @@ def provider() -> Iterator[tuple[str, list[dict[str, Any]], dict[str, str]]]:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if len(requests) == 0 and "retry" in params:
+                params["first"] = request["messages"][0]["content"]
+                del params["retry"]
+                self.send_error(503)
+                return
             requests.append(request)
             if "snapshot" in params:
                 file = Path(params["snapshot"])
@@ -696,7 +701,9 @@ def test_rule_reads(
         ]
 
 
-@pytest.mark.parametrize("mode", ["override", "replace", "shell", "blocks", "followup"])
+@pytest.mark.parametrize(
+    "mode", ["override", "retry", "replace", "shell", "blocks", "followup"]
+)
 def test_rule_projection(
     rules_profile: tuple[Path, Path],
     provider: tuple[str, list[dict[str, Any]], dict[str, str]],
@@ -736,6 +743,9 @@ def test_rule_projection(
             });
         """,
     }
+    if mode == "retry":
+        params["retry"] = "yes"
+        setup[mode] = setup["replace"]
     extension.write_text("export default function(pi){" + setup[mode] + "}")
     secret = project / ".env"
     write = ["write", {"path": str(secret), "content": "done"}]
@@ -748,7 +758,9 @@ def test_rule_projection(
     )
     assert all(p.count("BASE_RULE") == 1 for p in prompts)
     assert secret.read_text() == "done"
-    if mode == "replace":
+    if mode == "retry":
+        assert params["first"] == prompts[0]
+    if mode in {"replace", "retry"}:
         assert all(p.startswith("CUSTOM_PREFIX") for p in prompts)
         assert all("ORIGINAL_PREFIX" not in p for p in prompts)
     if mode == "override":
