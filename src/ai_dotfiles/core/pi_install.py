@@ -871,6 +871,10 @@ def _collect_generated(
         for path in _markdown_sources(elements, catalog, ElementType.RULE):
             source = path.relative_to(catalog).as_posix()
             try:
+                # A literal POSIX backslash survives as_posix() but cannot be
+                # represented by a portable registry source ID.
+                if "\\" in source:
+                    raise ValueError("invalid rule source ID")
                 rules.append(
                     _rule_record(_read_catalog_file(path), source, layout.scope)
                 )
