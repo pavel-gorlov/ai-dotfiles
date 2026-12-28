@@ -1,11 +1,14 @@
 ---
 id: ai-6xv8w
 kind: task
-status: wip
+status: done
 created_at: '2026-12-28T06:48:15+00:00'
 parent: ai-2qz78
 pr_phases:
-  epic/ai-2qz78: [1, 2, 3]
+  epic/ai-2qz78:
+  - 1
+  - 2
+  - 3
 dependencies: []
 status_history:
 - at: '2026-12-28T06:48:15+00:00'
@@ -17,6 +20,11 @@ status_history:
     id: 01a2ae94-9995-7c31-ad7a-9f14a04fddcf
 - at: '2026-12-28T06:57:05+00:00'
   status: wip
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
+- at: '2026-12-28T07:46:55+00:00'
+  status: done
   session:
     harness: codex
     id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
@@ -66,9 +74,9 @@ Q1–Q3, impact tags, scope multipliers, size S / M / L as in the epic; subtasks
 
 ## Acceptance criteria
 
-- [ ] Resolve all four subtasks in order and verify each definition of done against its commit.
-- [ ] Confirm the local provider receives matching bodies once and /rules reports their exact byte counts without a model call.
-- [ ] Pin native Pi 1.6.1 with zero skips, validate the full suite, static checks and both references before the final PR.
+- [x] Resolve all four subtasks in order and verify each definition of done against its commit.
+- [x] Confirm the local provider receives matching bodies once and /rules reports their exact byte counts without a model call.
+- [x] Pin native Pi 1.6.1 with zero skips, validate the full suite, static checks and both references before the final PR.
 
 ## Journal
 
@@ -89,3 +97,5 @@ exited 0, empty. No changed facts, no forks. ai-nvxw0 claimed, overlaps [].
 **ai-d4bc1 → ai-2cxdz.** At 818ae21 only expected Phase 2 files changed: git diff --stat 18a40f6..HEAD -- src/ai_dotfiles/core/pi_agents.py src/ai_dotfiles/scaffold/templates/pi_{rules,agents}.js tests/unit/test_pi_agents.py tests/integration/test_pi_{agent_runtime,agents}.py exited 0 with pi_rules.js +197, test_pi_agent_runtime.py +186, test_pi_agents.py +75 lines of diff. Existing gate and decisions apply. Exported activateRules(pi, records, effectiveTools) and validateRegistry(registry, scope) match the intended handoff. tm work-check found only this tree and our metadata. Preflight selected ai-2cxdz, no overlaps. Pi 1.6.1 and node v24.13.1 with the isolated provider remain mandatory.
 
 **ai-2cxdz → ai-9nzye.** Phase 3 epic/ai-2qz78 @ 260c7c2. Read tasks/backlog/ai-6xv8w/ai-9*, full tm context including README.md, packaged skill, pi_rules.js, test_pi_agents.py, tasks/backlog/ai-2qz78* Pre-decided decisions and accepted ADRs 1–5. Standing JSON unchanged as retained above. git diff --stat 18a40f6..HEAD -- src/ai_dotfiles/scaffold/templates/pi_rules.js tests/integration/test_pi_agents.py README.md src/ai_dotfiles/scaffold/templates/builtin_ai_dotfiles_skill.md exited 0, pi_rules.js 200 and test_pi_agents.py 146 lines of diff. Existing snapshot and tests match design. No corrections, forks or additional questions. Prior-work check found only our planning commit e67f631 and own branch. Pre-flight clear. Full local gates and RPC /rules checks required.
+
+**Phase 3 → final gate.** Verified 2/2 on all four direct items against publication, parent selector, child isolation and report commits in order. The RPC fixture verified reports against actual managed UTF-8 fragments with no additional request. The Pi mock needed registerCommand after /rules, corrected in bd739d4 and verified in 12 cleanup cases. Pi 1.6.1 and Node 24, 382/382 Pi and target tests, zero skips. Full pytest: 2921 passed; the 24 DSH runtime setups required canonical local RC2 fixture path (normalise with pwd -P). All 24 passed on rerun, 2945/2945 total across both invocations. Ruff check src/ tests/, Black --check src/ tests/, mypy src/, git diff --check origin/main...HEAD and tm validate --all passed. README.md and bundled skill aligned. Final PR gate ready.
