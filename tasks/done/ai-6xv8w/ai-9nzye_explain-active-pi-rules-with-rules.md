@@ -1,7 +1,7 @@
 ---
 id: ai-9nzye
 kind: subtask
-status: backlog
+status: done
 created_at: '2026-12-28T06:48:20+00:00'
 parent: ai-6xv8w
 context_files:
@@ -16,6 +16,21 @@ phase: 3
 status_history:
 - at: '2026-12-28T06:48:20+00:00'
   status: backlog
+- at: '2026-12-28T07:27:43+00:00'
+  status: to_do
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
+- at: '2026-12-28T07:27:44+00:00'
+  status: wip
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
+- at: '2026-12-28T07:32:45+00:00'
+  status: done
+  session:
+    harness: codex
+    id: 01a2b91c-c76f-7c41-a58b-405b89a694a2
 ---
 
 # Explain active Pi rules with /rules
@@ -55,5 +70,11 @@ Open points: count only the managed contribution at context assembly, before any
 
 ## Definition of done
 
-- [ ] Compare /rules against real Pi provider requests for empty, active, reset, two-scope and inactive cases with byte-accurate counts and no additional model call.
-- [ ] Document activation modes, always_on, paths, isolated roles, command semantics, old registry refresh and usage limits in both references.
+- [x] Compare /rules against real Pi provider requests for empty, active, reset, two-scope and inactive cases with byte-accurate counts and no additional model call.
+- [x] Document activation modes, always_on, paths, isolated roles, command semantics, old registry refresh and usage limits in both references.
+
+## Execution notes
+
+**to_do → wip.** Isolated writer, epic/ai-2qz78, no overlaps.
+
+**wip → done.** Pi 1.6.1 provider RPC checked all three report modes and exact byte totals (21 passed, targeted 3 rechecks). Updated README.md and bundled skill. Ruff, Black, mypy src/ and git diff --check passed. Combined regression and local provider gate tracked in ai-6xv8w.

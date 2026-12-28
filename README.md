@@ -317,17 +317,36 @@ for the user profile. After upgrading, run `ai-dotfiles reconcile -g` for the
 profile and `ai-dotfiles reconcile` in each Pi project. Start a fresh Pi session
 with extensions enabled.
 
-`extensions/ai-dotfiles-rules.js` appends the Markdown from
-`ai-dotfiles/rules.json` to Pi's system prompt before each turn. The profile
-and trusted project contribute separate sections. Existing `AGENTS.md` and
-`APPEND_SYSTEM.md` files are preserved. An isolated `ai_dotfiles_agent` child
-receives the managed rules for its selected scope alongside its role and skills.
+The extension reads `ai-dotfiles/rules.json` from the user profile and trusted
+project. It adds each active rule body once per model request, preserving
+`AGENTS.md` and `APPEND_SYSTEM.md`. Pi checks YAML frontmatter in this order.
 
-All selected rules consume context, including their frontmatter. Pi receives
-`paths` as instructions for the model to apply when matching files are involved.
-The extension does not filter the prompt by glob or enforce permissions.
-Inspect the registry to see the selected sources. Remove a rule or domain
-with `ai-dotfiles remove` and restart Pi to drop its instructions.
+1. Nonempty `paths` takes priority. Use project-relative files, directories
+   or POSIX globs such as `paths: ['**/.env*', '**/*.sops.yaml']`. A successful
+   matching `read` activates the rule for the next request. Pi blocks a matching
+   `edit` or `write` until the model receives the rule, then allows a retry.
+2. Set `always_on: true` to include a baseline even when it has a description.
+3. With only a `description`, Pi lists the scoped ID and description when
+   `ai_dotfiles_rule` is enabled. The model can call it with
+   `{"id":"user:rules/engineering-principles.md"}` to load the body on the
+   next request. With `--no-tools` or an allowlist that omits this tool,
+   Pi skips both the listing and lookup.
+4. Plain Markdown and other rules without these selectors are always active.
+
+Path and lookup selections last through the current user turn. Only built-in
+file tools trigger path matching. Shell commands, prose and paths outside
+the project bypass it. Rules guide the model and grant no permissions.
+Each isolated `ai_dotfiles_agent` child selects rules in its own scope.
+For lookup, include `ai_dotfiles_rule` in the role and every caller's grants.
+
+Run `/rules` to inspect the last request in this session without calling the
+model. It lists active scoped sources, reasons and UTF-8 bytes per section,
+including headers. The total includes the discovery list at context assembly,
+before provider rewrites. Pending selections appear after the next request.
+The snapshot starts empty, resets on session switch or reload and excludes
+child requests. Disabling extensions with `--no-extensions` disables managed
+rules and the command. Remove a rule or domain with `ai-dotfiles remove`
+and restart Pi to drop its instructions.
 
 ### Calling catalog agents in Pi
 
@@ -370,7 +389,7 @@ Keep each task brief within 32,768 characters.
 Pi accepts named roles with a description and a nonempty prompt.
 `model` may be `inherit`, `opus`, `sonnet` or `haiku`. All inherit the active
 model. Tool lists narrow the caller's grants to `read`, `bash`, `edit`,
-`write`, `grep`, `find` and `ls`. Include `ai_dotfiles_agent` in the
+`write`, `grep`, `find`, `ls` and `ai_dotfiles_rule`. Include `ai_dotfiles_agent` in the
 lead's list and the parent allowlist for delegation. Unsupported fields,
 unsupported tools, duplicate role names and missing skills block installation.
 
