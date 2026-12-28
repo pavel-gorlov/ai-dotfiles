@@ -343,6 +343,7 @@ let tool;
 const pi = {
   events:{emit(){},on(){}}, on(){},
   getActiveTools:()=>["read","ai_dotfiles_agent"],
+  registerCommand() {},
   registerTool(value){tool=value;},
   on(){}
 };
